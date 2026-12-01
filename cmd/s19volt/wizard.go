@@ -1229,10 +1229,24 @@ func wizRun(in wizInputs, resume, redoPrep bool) {
 	// bosminer may still be paused: a plug pulled during a soft reset (which pauses first) comes back paused, because
 	// Braiins keeps a pause across a reboot. A paused bosminer does not follow the fan setting, so the fan check below
 	// could never pass (2026-11-25 power-loss test). Resume is harmless on a miner that is already mining.
+	// The request is repeated until mining shows: right after a deploy or a restart mid soft reset, bosminer may still
+	// be starting and refuse (or not yet hear) a single resume, and the fan check then fails on a paused miner
+	// (2026-11-30, resume at 1300 W).
 	if r := read(); !r.mining {
 		wizLive("bosminer is paused: resuming mining before the fan check")
-		_, _ = bos("PUT", "/actions/resume", nil)
-		waitFor(3*time.Minute, 10*time.Second, func() bool { return read().mining })
+		var lastErr error
+		waitFor(3*time.Minute, 15*time.Second, func() bool {
+			if read().mining {
+				return true
+			}
+			if _, err := bos("PUT", "/actions/resume", nil); err != nil {
+				lastErr = err
+			}
+			return false
+		})
+		if lastErr != nil && !read().mining {
+			wizEvent("stage", "resume before the fan check: %v", lastErr)
+		}
 	}
 	if out, err := fanSetCheck(in.MaxFan, fanSet, 3*time.Minute); err != nil {
 		fail("check", fmt.Errorf("fan set: %v %s", err, out))
@@ -1768,13 +1782,15 @@ func (r *levelRun) baseline(tChange time.Time) (map[string]float64, float64, flo
 		}
 	}()
 	var w baseWindow
+	var sw settleWatch
 	t0 := time.Now()
 	collecting, settled := false, false
 	for {
 		now := time.Now()
 		stMu.Lock()
-		s4, ok := tune.stage4Since(r.t0, tChange), tune.settledSince(r.t0, tChange)
+		s4 := tune.stage4Since(r.t0, tChange)
 		stMu.Unlock()
+		ok := !settled && sw.check(r.t0, tChange)
 		if !settled && (ok || now.Sub(t0) >= settleTimeout) {
 			settled = true
 			if !ok {

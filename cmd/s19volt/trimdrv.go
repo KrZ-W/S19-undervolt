@@ -26,9 +26,10 @@ func (t trimDriver) pwmStats() (float64, int64, string) {
 }
 
 // pwmHz: the trim PWM rate. 1 kHz cost ~40 % of a CPU core on the control board (2 wake-ups per cycle, each
-// with system calls) and starved s19volt's own web server; 100 Hz is 10x lighter and the 470 uF capacitor
-// (~2.2 s time constant) still smooths it (ripple ~0.5 %).
-const pwmHz = 100
+// with system calls), starved s19volt's own web server and ran 10-15 points above the set duty. 300 Hz (~7 % CPU,
+// duty within ~1 point) with the drive filter pin -> 2.2k -> 470 uF -> 2.2k -> LED gives ~10-15 mV p-p ripple on
+// the 12 V output (scope, 2026-11-27); 100 Hz gave ~50-60 mV, and a capacitor directly across the LED ~300 mV.
+const pwmHz = 300
 
 var drv *trimDriver // nil = no trim hardware (board layout not the tested one): stock voltage
 

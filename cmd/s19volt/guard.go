@@ -464,11 +464,9 @@ const settleTimeout = 40 * time.Minute
 func waitSettled(w int, since time.Time, timeout time.Duration) bool {
 	defer waitingOnBraiins(w, "a settled stage-4 round (no voltage change for a whole round)")()
 	t0 := time.Now()
+	var sw settleWatch
 	for time.Since(t0) < timeout {
-		stMu.Lock()
-		ok := tune.settledSince(w, since)
-		stMu.Unlock()
-		if ok {
+		if sw.check(w, since) {
 			return true
 		}
 		if !wizSleep(15 * time.Second) {

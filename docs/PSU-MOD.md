@@ -43,8 +43,11 @@ driven by a spare output of the miner's control board:
   connector through a 4.7 kΩ resistor on the board.
 - **Boot default LOW = stock voltage.** The pin is LOW at power-on, and the software starts at 0 %. Every boot,
   crash or power loss lands at stock voltage, never at an unexpected low.
-- **PWM and capacitor.** The pin is either on or off. The software drives it with **PWM at 1 kHz**, and the
-  capacitor averages that into a steady LED current.
+- **PWM and capacitor.** The pin is either on or off. The software drives it with **PWM at 100 Hz** (1 kHz cost too
+  much CPU on the control board), and the capacitor averages that into a steady LED current. The capacitor must be
+  good: a dead or badly connected one lets the PWM through to the PSU output (seen on a scope: a ~300 mV triangle at
+  ~100 Hz on the 12 V rail). Check it with a scope across the LED pins at mid drive: flat ≈1.1 V is right, a square
+  wave means the capacitor is not working.
 - **Fail-safe fade.** The capacitor is large on purpose. If the software or the control board dies, the trim **fades
   out over a few seconds** instead of snapping back to stock voltage under load.
 - **Isolation.** The optocoupler keeps the control board galvanically isolated from the PSU's feedback network.

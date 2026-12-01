@@ -141,7 +141,13 @@ func Open(hz int) (*PWM, Pin, error) {
 	return d, p, nil
 }
 
+// writeHook (tests only): called on every pin write, before it happens; may sleep to simulate a stall.
+var writeHook func(on bool)
+
 func (d *PWM) write(on bool) {
+	if writeHook != nil {
+		writeHook(on)
+	}
 	if on {
 		d.f.WriteAt([]byte("1"), 0)
 	} else {
@@ -183,6 +189,26 @@ func (d *PWM) loop() {
 	step := d.GlideRate * period.Seconds()
 	next := time.Now()
 	d.stAt = next
+	// Error feedback: Linux can delay an edge by several ms (scheduler, the kernel's GPIO lock shared with
+	// bosminer). The capacitor averages the duty over about a second, so uncorrected delays add up to a slow
+	// random wander of the output. Every real edge (timestamped after its write: a stall happens inside the
+	// write, before the pin changes) settles the time since the previous edge: errAcc gains the time spent high
+	// and loses the time the set duty asked for. Each cycle's on-time is shortened or lengthened to pay it back.
+	var errAcc time.Duration
+	lastT, lastOn, lastA := time.Now(), false, 0.0
+	edge := func(on bool, a float64) time.Time {
+		d.write(on)
+		t := time.Now()
+		el := t.Sub(lastT)
+		var high time.Duration
+		if lastOn {
+			high = el
+		}
+		errAcc += high - time.Duration(float64(el)*lastA/100)
+		d.account(high, el)
+		lastT, lastOn, lastA = t, on, a
+		return t
+	}
 	for {
 		select {
 		case <-d.stop:
@@ -198,26 +224,32 @@ func (d *PWM) loop() {
 		}
 		a := d.applied
 		d.mu.Unlock()
-		on := time.Duration(float64(period) * a / 100)
-		var high time.Duration
+		if a <= 0 || a >= 100 || errAcc > 4*period || errAcc < -4*period {
+			errAcc = 0 // static pin, or a stall too long to pay back sensibly
+		}
+		on := time.Duration(float64(period)*a/100) - errAcc
+		if on < 0 {
+			on = 0
+		}
+		if on > period {
+			on = period
+		}
 		if on > 0 {
-			t0 := time.Now()
-			d.late(t0.Sub(next))
-			d.write(true)
+			t := edge(true, a)
+			d.late(t.Sub(next))
 			next = next.Add(on)
 			time.Sleep(time.Until(next))
-			high = time.Since(t0)
 		}
 		if on < period {
-			t1 := time.Now()
-			d.late(t1.Sub(next))
-			d.write(false)
+			t := edge(false, a)
+			if on > 0 {
+				d.late(t.Sub(next))
+			}
 			next = next.Add(period - on)
 			time.Sleep(time.Until(next))
 		}
-		d.account(high, period)
-		// Fell behind by more than one cycle (system stall): resynchronise. Racing through the missed cycles
-		// back to back would put wrong-duty cycles on the pin.
+		// Fell behind by more than one cycle (system stall): resynchronise the schedule. The time actually spent
+		// high or low is already settled in errAcc, so the average is not lost.
 		if time.Until(next) < -period {
 			next = time.Now()
 		}
