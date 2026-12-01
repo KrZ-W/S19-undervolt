@@ -448,12 +448,17 @@ func bosEventsSince(t time.Time) (set, retune string) {
 
 // waitStage4: a stage-4 round for target w logged after `since` and no "Setting voltage" for 30 s (bosminer has
 // finished its tune: a fresh one takes ~12 min, more at high power; a saved one is quick).
+// waitStage4: Braiins has finished its tune for w after since - a logged stage-4 round (26.x) or the shared settle
+// check (settleWatch: stage 4, target w, trim 0, board voltages steady; 25.01 logs no rounds). Before 2026-12-01 only
+// the round line counted, so on 25.01 every level change sat 30 min at stock voltage before the trim.
 func waitStage4(w int, since time.Time, timeout time.Duration) bool {
-	defer waitingOnBraiins(w, "stage 4")()
+	defer waitingOnBraiins(w, "stage 4, settled")()
+	var sw settleWatch
 	return waitFor(timeout, 15*time.Second, func() bool {
 		stMu.Lock()
-		defer stMu.Unlock()
-		return tune.roundTarget == w && tune.lastRound.After(since) && time.Since(tune.lastSet) > 30*time.Second
+		round := tune.roundTarget == w && tune.lastRound.After(since) && time.Since(tune.lastSet) > 30*time.Second
+		stMu.Unlock()
+		return round || sw.check(w, since)
 	})
 }
 

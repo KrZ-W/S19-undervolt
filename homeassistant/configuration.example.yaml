@@ -1,0 +1,31 @@
+# Add to configuration.yaml (replace <miner-ip>), then restart Home Assistant once.
+# If s19volt has a controls password, add  headers: {X-Auth: !secret s19volt_password}  to the rest_command.
+
+# s19volt on the miner: level table, running level, cap, pause, phase, enabled boards
+rest:
+  - resource: "http://<miner-ip>:8090/api/heater"
+    scan_interval: 30
+    timeout: 10
+    sensor:
+      - name: s19volt
+        unique_id: s19volt_heater
+        unit_of_measurement: "W"
+        value_template: "{{ value_json.effective | int(0) }}"
+        json_attributes: [levels, requested, cap_w, cap_level, paused, phase, mining, boards, ok]
+
+# level or pause requests (script.s19_set_level); watts 0 = pause
+rest_command:
+  s19volt_level:
+    url: "http://<miner-ip>:8090/api/level"
+    method: POST
+    content_type: "application/json"
+    payload: '{"watts": {{ watts | int }}}'
+    timeout: 20
+
+# the thermostat entity (custom_components/s19_heater)
+climate:
+  - platform: s19_heater
+    name: S19 heater
+    room_sensor: sensor.living_room_temperature
+    heater_sensor: sensor.s19volt
+    initial_target: 21

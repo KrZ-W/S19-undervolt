@@ -6,3 +6,4 @@ cmd/s19volt/s19volt
 # internal working notes (kept locally, not published)
 docs/STATUS.md
 docs/REVIEW-*.md
+__pycache__/

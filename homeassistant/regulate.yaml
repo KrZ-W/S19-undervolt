@@ -1,0 +1,225 @@
+id: s19_thermostat_regulate
+alias: S19 thermostat — regulate
+description: >-
+  S19 heater thermostat (S19-undervolt, homeassistant/). Room logic only: s19volt on the miner owns the level table,
+  the trim, the fans, the chip-temperature cap and every pause / power change (${heater} reads its /api/heater;
+  script.s19_set_level requests a level or a pause). Band = target ±0.5 °C. Room >= 0.5 °C under -> WARM-UP: top
+  level, held until the room is 0.2 °C under target, then the learned need. Room >= 0.5 °C over -> pause until back
+  at target, resume at the learned need. Inside the band: at most one change per 30 min; wanted wall watts = running
+  level's wall draw + ${gain} W x error of the 30-min average room - ${trend_gain} W x trend (°C/h, least squares over
+  the last 60 min of 10-min readings), mapped to the level whose wall draw is nearest. Learned need = UA x (target -
+  outside, min 3 °C); UA learns from flat hours (0.7 UA + 0.3 x wall / gap), -10 % on an overshoot pause, +10 % on
+  entering warm-up (neither on a setpoint change). Off mode -> pause, 5 min, plug off. Plug off and heat wanted ->
+  plug on; the level is requested once s19volt answers. Installed by homeassistant/install.py.
+triggers:
+  - trigger: time_pattern
+    minutes: /10
+    id: tick
+  - trigger: state
+    entity_id: ${climate}
+    to: null
+    id: mode
+  - trigger: state
+    entity_id: ${climate}
+    attribute: temperature
+    id: target
+  - trigger: state
+    entity_id: ${room_sensor}
+    id: room
+  - trigger: state
+    entity_id: ${heater}
+    attribute: phase
+    to: idle
+    id: done
+  - trigger: state
+    entity_id: ${heater}
+    from: unavailable
+    id: up
+  - trigger: state
+    entity_id: ${heater}
+    attribute: cap_level
+    id: cap
+conditions: []
+actions:
+  - variables:
+      target: "{{ state_attr('${climate}', 'temperature') | float(21) }}"
+      room: "{{ states('${room_sensor}') | float(none) }}"
+      plug: "{{ states('${plug}') }}"
+      up: "{{ has_value('${heater}') and (state_attr('${heater}', 'levels') or []) | length > 0 }}"
+      levels: "{{ state_attr('${heater}', 'levels') or [] }}"
+      paused: "{{ state_attr('${heater}', 'paused') == true }}"
+      changing: "{{ up and state_attr('${heater}', 'phase') != 'idle' }}"
+      running: "{{ up and plug == 'on' and state_attr('${heater}', 'mining') == true and not paused }}"
+  # Off mode: pause through s19volt, then cut the plug after 5 min of fans
+  - if:
+      - condition: state
+        entity_id: ${climate}
+        state: "off"
+    then:
+      - if:
+          - condition: template
+            value_template: "{{ plug == 'on' }}"
+        then:
+          - action: ${notify}
+            continue_on_error: true
+            data:
+              title: S19 thermostat
+              message: Off mode → miner off
+          - if:
+              - condition: template
+                value_template: "{{ up and not paused }}"
+            then:
+              - action: script.s19_set_level
+                data:
+                  watts: 0
+              - wait_template: "{{ state_attr('${heater}', 'paused') == true and state_attr('${heater}', 'phase') == 'idle' }}"
+                timeout: "00:03:00"
+          - delay: "00:05:00"
+          - action: switch.turn_off
+            target:
+              entity_id: ${plug}
+      - stop: off mode
+  - condition: state
+    entity_id: ${climate}
+    state: heat
+  - if:
+      - condition: template
+        value_template: "{{ room is none }}"
+    then:
+      - stop: no room reading
+  - if:
+      - condition: template
+        value_template: "{{ changing }}"
+    then:
+      - stop: s19volt is changing level (the 'done' trigger runs this again)
+  - variables:
+      err: "{{ target - room }}"
+      tout: "${outdoor_expr}"
+      dt: "{{ [target - tout, 3] | max }}"
+      ua: "{{ states('input_number.s19_thermostat_ua') | float(${ua_default}) }}"
+      need: "{{ ua * dt }}"
+      sp_changed: "{{ (states('input_number.s19_thermostat_applied_target') | float(0) - target) | abs >= 0.05 }}"
+      warm_was: "{{ is_state('input_boolean.s19_thermostat_warmup', 'on') }}"
+      warm: "{{ err >= 0.5 or (is_state('input_boolean.s19_thermostat_warmup', 'on') and err > 0.2) }}"
+      # levels the thermostat may use: s19volt's table inside the min/max helpers
+      allowed: >-
+        {%- set lo = states('input_number.s19_thermostat_min_power') | float(0) -%}{%- set hi = states('input_number.s19_thermostat_max_power') | float(9999) -%}
+        {%- set a = levels | selectattr('level', '>=', lo) | selectattr('level', '<=', hi) | list -%}{{ a if a | length > 0 else levels }}
+      cap_level: "{{ state_attr('${heater}', 'cap_level') | int(99999) }}"
+      cur: "{{ states('${heater}') | int(0) }}"
+      cur_wall: "{{ (levels | selectattr('level', 'eq', cur) | map(attribute='wall') | list + [0]) | first }}"
+      hist: >-
+        {%- set h = states('input_text.s19_thermostat_hist') | from_json(default=[]) if states('input_text.s19_thermostat_hist') not in ['unknown', 'unavailable', ''] else [] -%}
+        {{ [] if not running else (((h + [room]) if trigger.id == 'tick' else h)[-7:]) }}
+      slope: >-
+        {%- set n = hist | length -%}{%- if n >= 3 -%}{%- set xm = (n - 1) / 2 -%}{%- set ym = (hist | sum) / n -%}{%- set ns = namespace(sxy=0, sxx=0) -%}
+        {%- for y in hist -%}{%- set ns.sxy = ns.sxy + (loop.index0 - xm) * (y - ym) -%}{%- set ns.sxx = ns.sxx + (loop.index0 - xm) ** 2 -%}{%- endfor -%}{{ 6 * ns.sxy / ns.sxx }}{%- else -%}0{%- endif -%}
+      err_s: "{{ target - ((hist[-3:] | sum) / (hist[-3:] | length)) if hist | length >= 3 else err }}"
+      delta: "{{ ${gain} * err_s - ${trend_gain} * slope }}"
+      q: "{{ need if (not running or cur_wall <= 0 or (warm_was and not warm)) else cur_wall + delta }}"
+      w_room: >-
+        {%- if allowed | length == 0 -%}0{%- elif warm -%}{{ (allowed | last).level }}{%- else -%}
+        {%- set ns = namespace(best=(allowed | first).level, d=999999) -%}{%- for x in allowed -%}{%- if (x.wall - q) | abs < ns.d -%}{%- set ns.best = x.level -%}{%- set ns.d = (x.wall - q) | abs -%}{%- endif -%}{%- endfor -%}{{ ns.best }}{%- endif -%}
+      capped: "{{ (w_room | int) > (cap_level | int) }}"
+      w: >-
+        {%- if not capped -%}{{ w_room | int }}{%- else -%}
+        {{ ((allowed | selectattr('level', '<=', cap_level | int) | map(attribute='level') | list) or [(allowed | first).level]) | last }}{%- endif -%}
+      since_change: "{{ (now() - (state_attr('script.s19_set_level', 'last_triggered') or (now() - timedelta(hours=1)))).total_seconds() }}"
+      summary: >-
+        {{ 'room ' ~ room ~ '°C / target ' ~ target ~ '°C (' ~ (slope | round(2)) ~ ' °C/h), outside ' ~ tout ~ '°C, need ~' ~ (need | int) ~ ' W'
+        ~ (' WARM-UP' if warm else '') ~ (' (chip-temp cap ' ~ cap_level ~ ' W)' if capped else '') }}
+  - if:
+      - condition: trigger
+        id: tick
+    then:
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.s19_thermostat_hist
+        data:
+          value: "{{ hist | map('round', 1) | list | to_json }}"
+  - if:
+      - condition: template
+        value_template: "{{ warm != is_state('input_boolean.s19_thermostat_warmup', 'on') }}"
+    then:
+      - action: input_boolean.turn_{{ 'on' if warm else 'off' }}
+        target:
+          entity_id: input_boolean.s19_thermostat_warmup
+      - if:
+          - condition: template
+            value_template: "{{ warm and not warm_was and not sp_changed and running }}"
+        then:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.s19_thermostat_ua
+            data:
+              value: "{{ [[ua * 1.1, 250] | min, 15] | max | round(1) }}"
+  # UA learns from a flat hour: in band, running, not capped, room unchanged 60 min, no change for 60 min
+  - if:
+      - condition: trigger
+        id: tick
+      - condition: template
+        value_template: "{{ running and cur_wall > 0 and not capped and not warm and err | abs <= 0.5 and hist | length == 7 and (hist[-1] - hist[0]) | abs < 0.05 and since_change | float >= 3540 }}"
+    then:
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.s19_thermostat_ua
+        data:
+          value: "{{ [[0.7 * ua + 0.3 * cur_wall / dt, 250] | min, 15] | max | round(1) }}"
+  - choose:
+      # overshoot: pause
+      - conditions:
+          - condition: template
+            value_template: "{{ running and room >= target + 0.5 }}"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ not sp_changed }}"
+            then:
+              - action: input_number.set_value
+                target:
+                  entity_id: input_number.s19_thermostat_ua
+                data:
+                  value: "{{ [[ua * 0.9, 250] | min, 15] | max | round(1) }}"
+          - action: script.s19_set_level
+            data:
+              watts: 0
+          - action: ${notify}
+            continue_on_error: true
+            data:
+              title: S19 thermostat
+              message: "{{ summary }} → overshoot, mining paused"
+      # heat wanted, plug off: plug on; the level follows when s19volt answers (trigger 'up')
+      - conditions:
+          - condition: template
+            value_template: "{{ not running and room <= target and plug == 'off' }}"
+        sequence:
+          - action: switch.turn_on
+            target:
+              entity_id: ${plug}
+      # heat wanted, not mining: resume at the learned need (s19volt does pause -> change -> resume -> trim)
+      - conditions:
+          - condition: template
+            value_template: "{{ not running and room <= target and plug == 'on' and up and w | int > 0 }}"
+        sequence:
+          - action: script.s19_set_level
+            data:
+              watts: "{{ w }}"
+          - action: ${notify}
+            continue_on_error: true
+            data:
+              title: S19 thermostat
+              message: "{{ summary }} → mining at {{ w }} W"
+      # in band: change level (warm-up / its exit / setpoint change at once, otherwise 29 min apart)
+      - conditions:
+          - condition: template
+            value_template: "{{ running and w | int > 0 and w | int != cur and (warm or (warm_was and not warm) or sp_changed or since_change | float >= 1740) }}"
+        sequence:
+          - action: script.s19_set_level
+            data:
+              watts: "{{ w }}"
+  - action: input_number.set_value
+    target:
+      entity_id: input_number.s19_thermostat_applied_target
+    data:
+      value: "{{ target }}"
+mode: restart

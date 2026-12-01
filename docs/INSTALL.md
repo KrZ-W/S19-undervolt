@@ -254,7 +254,9 @@ The heater page (`http://<miner-ip>:8090/`) shows the state and offers:
 
 | Call | What |
 |---|---|
-| `POST /api/level` `{"watts": N}` | Request a level, N from 300 to 3000. Rounded **down** to the nearest level in the table, never above the temperature cap. The reply carries `effective_target`. Below the lowest level, the lowest level runs (more than asked). |
+| `POST /api/level` `{"watts": N}` | Request a level, N from 300 to 3000. Rounded **down** to the nearest level in the table, never above the temperature cap. The reply carries `effective_target`. Below the lowest level, the lowest level runs (more than asked). A request while paused resumes (pause, change, resume, trim after Braiins' stage 4). |
+| `POST /api/level` `{"watts": 0}` | Pause mining: the trim goes to 0 first, then Braiins pauses. Kept across an s19volt restart until the next level request. |
+| `GET /api/heater` | For a thermostat: the level table (`level`, estimated `wall` watts, Braiins `target`), the running level (`effective`, 0 = paused or none), `cap_level` (highest level the temperature cap allows), `paused`, `phase` (`idle` = no change running), `mining`, enabled `boards`. Keep no copy of the table in the thermostat: read it here. |
 | `GET /api/core` | Mode, requested and effective level, current phase, level table. |
 | `POST /api/core` `{"mode": "manual"\|"efficiency"\|"max", "save": true}` | Change the mode. |
 | `GET /api/status` | Everything the heater page shows. |
@@ -269,7 +271,8 @@ Example:
 curl -X POST http://<miner-ip>:8090/api/level -H 'Content-Type: application/json' -d '{"watts": 800}'
 ```
 
-There is no "pause" through the API yet. A thermostat that wants no heat can request the lowest level or cut power.
+Pause and resume through this API, not through Braiins directly: s19volt then sets the trim to 0 before the pause, so the
+boards never restart on a trimmed voltage. If something else pauses the miner, s19volt drops the trim at once anyway.
 
 ## Firmware upgrades
 

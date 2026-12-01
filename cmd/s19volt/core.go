@@ -107,6 +107,9 @@ type coreConfig struct {
 	// Requested: the last /api/level request, kept across s19volt restarts (a restart used to forget it, and the
 	// miner then ran at stock voltage with the trim off until someone asked again)
 	Requested int `json:"requested,omitempty"`
+	// Paused: mining paused through POST /api/level {"watts": 0} (a thermostat with no heat to ask for), kept across
+	// restarts. Any level request resumes through the normal change (the trim comes back after Braiins' stage 4).
+	Paused bool `json:"paused,omitempty"`
 }
 
 var (
@@ -562,14 +565,14 @@ func changeTo(w int, e levelEntry, beforeResume func()) (reached bool, err error
 	resumed = true
 	waitFor(3*time.Minute, 5*time.Second, func() bool { stMu.Lock(); defer stMu.Unlock(); return !paused })
 	setPhase("settle")
-	// Braiins must have FINISHED its tune for this target before any trim: wait for a stage-4 ("S4") round
-	// logged after this change started (a fresh tune takes ~12 min, more at high power; a saved one is quick).
-	// No settled-round wait on top (owner rule, 8a59cd7: a saved tune loads straight back into stage 4).
+	// Braiins must have FINISHED its tune for this target before any trim: a stage-4 round logged after this change
+	// started, or (25.01) settled in stage 4 at this target (waitStage4). A fresh tune takes ~12 min, more at high
+	// power; a saved one loads straight into stage 4, then the settle window (8.5 min) passes.
 	if !waitStage4(w, changeStart, 30*time.Minute) {
 		if stopping() { // a setup run was stopped while Braiins tuned: leave now (the deferred resume runs)
 			return false, wizStopped{}
 		}
-		note("%d W: no stage-4 round within 30 min (continuing)", w)
+		note("%d W: not settled in stage 4 within 30 min (continuing)", w)
 	}
 	setPhase("hashing gate")
 	gate := float64(w) / 1000 * 2.4
@@ -618,6 +621,14 @@ func powerWorker() {
 			note("power change to %d W dropped (setup running or core busy)", w)
 			continue
 		}
+		if w == 0 {
+			if err := pauseMining(); err != nil {
+				note("pause failed: %v", err)
+				go alert("pause_failed", err.Error())
+			}
+			setPhase("idle")
+			continue
+		}
 		if err := changeLevel(w); err != nil {
 			note("change to %d W failed: %v", w, err)
 			go alert("power_change_failed", err.Error())
@@ -643,7 +654,7 @@ func reconcile() {
 	coreMu.Lock()
 	req, cp, eff, ph := requested, capW, effective, phase
 	coreMu.Unlock()
-	if ph != "idle" || setupRunning() || (req == 0 && (ccfg.Mode == "" || ccfg.Mode == "manual")) {
+	if ph != "idle" || setupRunning() || ccfg.Paused || (req == 0 && (ccfg.Mode == "" || ccfg.Mode == "manual")) {
 		return
 	}
 	want := modeLevel(req, cp)
@@ -778,6 +789,17 @@ func trimWatch() {
 		on := trimOnAt
 		coreMu.Unlock()
 		if cur <= 0 || on.IsZero() {
+			continue
+		}
+		stMu.Lock()
+		pz := paused
+		stMu.Unlock()
+		if pz { // paused from outside (Braiins UI, another tool): never resume onto a trimmed voltage
+			trimOffNow()
+			coreMu.Lock()
+			targetV, trimOnAt, trimHeldAt = 0, time.Time{}, time.Now()
+			coreMu.Unlock()
+			note("trim watchdog: mining paused from outside - trim %.1f %% -> 0 at once (back after the next stage-4 round)", cur)
 			continue
 		}
 		stMu.Lock()
@@ -1118,14 +1140,27 @@ func handleLevel(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Watts int `json:"watts"`
 	}
-	if json.NewDecoder(r.Body).Decode(&req) != nil || req.Watts < 300 || req.Watts > 3000 {
+	if json.NewDecoder(r.Body).Decode(&req) != nil || (req.Watts != 0 && (req.Watts < 300 || req.Watts > 3000)) {
 		w.WriteHeader(400)
-		jsonOut(w, map[string]interface{}{"ok": false, "error": "watts 300..3000"})
+		jsonOut(w, map[string]interface{}{"ok": false, "error": "watts 0 (pause) or 300..3000"})
+		return
+	}
+	if req.Watts == 0 {
+		coreMu.Lock()
+		ccfg.Paused = true
+		coreMu.Unlock()
+		if err := saveCoreConfig(""); err != nil {
+			note("pause requested (not saved for a restart: %v)", err)
+		}
+		note("pause requested")
+		requestChange(0)
+		jsonOut(w, map[string]interface{}{"ok": true, "paused": true})
 		return
 	}
 	coreMu.Lock()
 	requested = req.Watts
 	ccfg.Requested = req.Watts
+	ccfg.Paused = false
 	coreMu.Unlock()
 	if err := saveCoreConfig(""); err != nil {
 		note("requested %d W (not saved for a restart: %v)", req.Watts, err)
@@ -1167,6 +1202,7 @@ func setupCore(path string) {
 	coreMu.Unlock()
 	http.HandleFunc("/api/core", handleCore)
 	http.HandleFunc("/api/level", handleLevel)
+	http.HandleFunc("/api/heater", handleHeater)
 	http.HandleFunc("/api/calibrate", handleCalibrate)
 	http.HandleFunc("/api/wizard", handleWizard)
 	http.HandleFunc("/api/wizard/chips", handleWizardChips)
@@ -1181,7 +1217,10 @@ func setupCore(path string) {
 		bt = r.target
 	}
 	note("core up: fan %s, cap %s, trim %s, power %s, %d levels, bosminer at %d W, requested %d W", ccfg.Fan, ccfg.Cap, ccfg.Trim, ccfg.Power, len(ccfg.Levels), bt, requested)
-	if requested > 0 {
+	switch {
+	case ccfg.Paused:
+		go func() { time.Sleep(20 * time.Second); requestChange(0) }() // a saved pause holds after a restart
+	case requested > 0:
 		go func() { time.Sleep(20 * time.Second); reconcile() }() // the saved request, once the loops run
 	}
 }

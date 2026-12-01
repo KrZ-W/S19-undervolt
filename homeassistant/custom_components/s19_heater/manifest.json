@@ -1,0 +1,10 @@
+{
+  "domain": "s19_heater",
+  "name": "S19 heater",
+  "codeowners": [],
+  "dependencies": [],
+  "documentation": "https://github.com/KrZ-W/S19-undervolt/blob/main/docs/HA-THERMOSTAT.md",
+  "iot_class": "calculated",
+  "requirements": [],
+  "version": "2.0.0"
+}

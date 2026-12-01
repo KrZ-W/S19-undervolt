@@ -1,0 +1,13 @@
+{
+  "climate": "climate.s19_heater",
+  "heater": "sensor.s19volt",
+  "room_sensor": "sensor.living_room_temperature",
+  "plug": "switch.s19_plug",
+  "notify": "notify.mobile_app_my_phone",
+  "outdoor": ["weather.home", "sensor.outdoor_temperature"],
+  "outdoor_default": 5,
+  "miner_prefix": "s19",
+  "gain": 1130,
+  "trend_gain": 565,
+  "ua_default": 72
+}

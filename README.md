@@ -54,7 +54,8 @@ version (V2, driven by the control board) reaches the same voltages. Below ~560 
    ([walkthrough](docs/INSTALL.md#the-setup-wizard)).
 
 After that, a thermostat or an automation sets the level with `POST /api/level {"watts": N}`
-([daily use](docs/INSTALL.md#daily-use)).
+([daily use](docs/INSTALL.md#daily-use)). A ready-made Home Assistant thermostat is in `homeassistant/`
+([setup](docs/HA-THERMOSTAT.md)).
 
 ## Repository layout
 
@@ -67,7 +68,8 @@ After that, a thermostat or an automation sets the level with `POST /api/level {
 | `s19regs/` | read-mostly FPGA/chip register tool (used for the fan setting) |
 | `installer/` | `build.sh`, `install.sh <miner-ip>`, `uninstall.sh <miner-ip>` |
 | `core.example.json` | example level table |
-| `docs/` | [PSU-MOD.md](docs/PSU-MOD.md) (hardware), [INSTALL.md](docs/INSTALL.md) (software) |
+| `homeassistant/` | Home Assistant thermostat: climate entity, regulate automation, installer, alerts |
+| `docs/` | [PSU-MOD.md](docs/PSU-MOD.md) (hardware), [INSTALL.md](docs/INSTALL.md) (software), [HA-THERMOSTAT.md](docs/HA-THERMOSTAT.md) |
 
 ## Compatibility
 
