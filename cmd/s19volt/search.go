@@ -1,6 +1,6 @@
 package main
 
-// search.go — the ORDER of a level's steps (owner decisions 2026-11-25): gallop + bisection, IN DRIVE SPACE. A step
+// search.go — the ORDER of a level's steps: gallop + bisection, IN DRIVE SPACE. A step
 // is a trim drive %: glide there at the shared pace, hold, judge — no corrections on the board voltage (its readings
 // refresh only every ~10 s per board, staggered, and single readings swing +/-0.3-0.4 V: a correction loop chased
 // them and landed up to 0.12 V off its aim). The step's voltage is the hold's MEAN board voltage (per board and
@@ -18,7 +18,7 @@ package main
 //	          [minDriveStep, maxDriveStep]
 //	bisect    between the most drive that passed and the least drive that failed until they are <= the drive
 //	          equivalent of bisectRes apart (or <= minDriveStep)
-//	edge      (owner 2026-11-26) a pass with MORE newly weak chips than the pass before it (weak chips spreading),
+//	edge      a pass with MORE newly weak chips than the pass before it (weak chips spreading),
 //	          or one that does not beat the best J/TH by jthEps, is the efficiency edge: one small step down
 //	          (edgeStep; still clearly better = the search goes on from there); worse -> one step UP above the best
 //	          pass; then done. Weak chips alone do not fail a step any more (stepPass: every board >= passBoard)
@@ -45,7 +45,7 @@ import (
 const (
 	gallopStep1    = 0.20 // V per gallop step for the first level of a board set (converted to drive at the local slope)
 	gallopStepNext = 0.10 // V per gallop step when the prediction comes from a previous answer (within ~0.1 V)
-	bisectRes      = 0.10 // bisection ends when the bracket is this many volts of drive wide (owner 2026-11-26: a
+	bisectRes      = 0.10 // bisection ends when the bracket is this many volts of drive wide (a
 	// pass and a fail 0.05 V apart is measurement noise; was 0.05)
 	edgeStep = 0.05 // V: at the edge, the one small step down; and the one step up above the best pass
 	jthEps   = 0.05 // J/TH: a pass "improves" only if it beats the best pass by more than this (estimate noise)
@@ -100,7 +100,7 @@ type drivePlan struct {
 	HasFail    bool
 	LastV      float64 // the last measured mean voltage (where the slope is read)
 	N          int     // steps recorded
-	// efficiency edge (owner rules 2026-11-26): the edge is reached when a pass shows MORE newly weak chips than
+	// efficiency edge: the edge is reached when a pass shows MORE newly weak chips than
 	// the pass before it (weak chips spreading) or does not improve the best J/TH. There: one small step down
 	// (edgeStep); if that is worse (fail or no better J/TH), one step UP above the best pass; then done.
 	BestJTH  float64 // best J/TH of the passes (valid when HasPass)
@@ -239,7 +239,7 @@ func latchedAtNote(vs []float64) string {
 
 // searchOurMin: our own typical minutes per level on top of the Braiins tune: steps (glide ~0.5 + 5-min hold, no
 // corrections; the
-// stock baseline is measured during the settled-round wait, owner 2026-11-25) + soft resets after fails (cleanMin each, about half the steps fail) + latch window 5 (+ settle).
+// stock baseline is measured during the settled-round wait) + soft resets after fails (cleanMin each, about half the steps fail) + latch window 5 (+ settle).
 // First level of a board set: ~4 steps (0.2 V gallop + bisection); later levels: ~3 (0.1 V from a close prediction).
 // The glide to a step drive is short (a few % at the setup pace): counted as half a minute per step.
 func searchOurMin(first bool) int {

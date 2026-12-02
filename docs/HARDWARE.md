@@ -1,7 +1,7 @@
 # The PSU trim mod (hardware)
 
 This guide covers the hardware: what the mod does, the parts, how to build and check it, and what it works with.
-The software side is in [INSTALL.md](INSTALL.md).
+The software side starts in [INSTALL.md](INSTALL.md).
 
 ## Safety
 
@@ -27,11 +27,11 @@ driven by a spare output of the miner's control board:
 ```
   PSU side                                         control board side (empty 4th hashboard connector)
              R200 (feedback divider)
-      ┌────────────/\/\/\────────────┐             pin 16 (reset line) ──[4.7 kΩ]──┬──► PC817 pin 1 (LED +, dot)
+      ┌────────────/\/\/\────────────┐             pin 16 (reset line) ──[2.2 kΩ]──┬──[2.2 kΩ]──► PC817 pin 1 (LED +, dot)
       │                              │                                             │
-      │   ┌──── PC817 C ──── E ───┐  │                                        470–1000 µF  (+ on pin 1 side)
+      │   ┌──── PC817 C ──── E ───┐  │                                        470 µF (+ up, to the node)
       └───┤                       ├──┘                                             │
-          │  33 kΩ                │                 pin 14 (GND) ──────────────────┴──► PC817 pin 2 (LED −)
+          │  33 kΩ                │                 pin 14 (GND) ──────────────────┴────────────► PC817 pin 2 (LED −)
           └────────/\/\/\─────────┘
 ```
 
@@ -43,11 +43,16 @@ driven by a spare output of the miner's control board:
   connector through a 4.7 kΩ resistor on the board.
 - **Boot default LOW = stock voltage.** The pin is LOW at power-on, and the software starts at 0 %. Every boot,
   crash or power loss lands at stock voltage, never at an unexpected low.
-- **PWM and capacitor.** The pin is either on or off. The software drives it with **PWM at 100 Hz** (1 kHz cost too
-  much CPU on the control board), and the capacitor averages that into a steady LED current. The capacitor must be
-  good: a dead or badly connected one lets the PWM through to the PSU output (seen on a scope: a ~300 mV triangle at
-  ~100 Hz on the 12 V rail). Check it with a scope across the LED pins at mid drive: flat ≈1.1 V is right, a square
-  wave means the capacitor is not working.
+- **PWM and capacitor.** The pin is either on or off. The software drives it with **PWM at 300 Hz** with error
+  feedback: Linux can run an edge several ms late, and each late edge is paid back in the next cycles, so the
+  average duty stays on the set value (1 kHz cost ~40 % of a CPU core on the control board). The capacitor averages
+  the PWM into a steady LED current. It must be good: a dead or badly connected one lets the PWM through to the PSU
+  output. Check it with a scope on the capacitor at mid drive: a flat level is right, a square wave means the
+  capacitor is not working. `GET /api/trim` shows the duty the PWM really produced and the worst edge lateness.
+- **Drive filter (R–C–R).** The capacitor sits **between two 2.2 kΩ resistors**, from their middle point to GND,
+  not straight across the LED. Across the LED the LED itself drains the capacitor every PWM cycle and the PWM gets
+  through to the PSU output (~300 mV ripple measured); with the split filter the ripple on the 12 V output is
+  ~10–15 mV peak-to-peak at 300 Hz. Use a good-quality capacitor: a weak one shows the same symptom.
 - **Fail-safe fade.** The capacitor is large on purpose. If the software or the control board dies, the trim **fades
   out over a few seconds** instead of snapping back to stock voltage under load.
 - **Isolation.** The optocoupler keeps the control board galvanically isolated from the PSU's feedback network.
@@ -58,8 +63,8 @@ driven by a spare output of the miner's control board:
 |---|---|
 | PC817 optocoupler | any PC817; one from a scrapped 5 V USB charger works |
 | 33 kΩ resistor | series resistor, PSU side — colour code **orange-orange-orange** |
-| 4.7 kΩ resistor | LED current limit — colour code **yellow-violet-red** |
-| 470–1000 µF electrolytic capacitor | rated **6.3 V or more** |
+| 2 × 2.2 kΩ resistors | drive filter and LED current limit — colour code **red-red-red** |
+| 470 µF electrolytic capacitor | rated **6.3 V or more**, good quality (a brand-name part; a weak one lets the PWM through) |
 | 2 female Dupont jumper wires | fit the 2.54 mm control-board connector |
 | short thin wire | from R200 to the optocoupler; twist the pair |
 
@@ -87,8 +92,9 @@ The response is not linear. Nothing happens below ~30 % drive, then the voltage 
 |---|---|---|---|---|---|---|---|---|
 | Board V | 11.82 | 11.7 | 11.45 | 11.1 | 10.5 | 9.8 | 9.1–9.4 | 8.8 (floor) |
 
-The curve shifts with load and setpoint. The software does not rely on a fixed table: it measures the curve in the
-setup wizard and holds each level's voltage by feedback.
+The curve shifts with load and setpoint. The software does not rely on a fixed table: the setup wizard measures the
+curve (trim sweep and load droop) and stores each level's drive in the level table. In daily use the drive is held
+as stored; the board voltage is not chased.
 
 ## Building it
 
@@ -97,7 +103,7 @@ setup wizard and holds each level's voltage by feedback.
 1. Unplug the PSU. Wait. Check the bulk capacitors are discharged with a meter.
 2. Open the APW12 and find **R200** in the output feedback network.
 
-   ![R200 location](img/r200.jpg) — TODO photo
+   *Photo to come: R200 on the APW12 board.*
 
 3. Solder two short leads to the two ends of R200.
 4. Wire the 33 kΩ resistor and the PC817's collector–emitter (pins 4 and 3) **in series** between those two leads.
@@ -120,7 +126,7 @@ board. The physical row order on your board may look swapped, so **identify the 
 | 15 | 3.3 V |
 | **16** | **reset line = the trim output** |
 
-![CH3 pins 16 and 14](img/ch3-pins.jpg) — TODO photo
+*Photo to come: pins 16 and 14 on the empty 4th connector.*
 
 7. Install the software first ([INSTALL.md](INSTALL.md)); it includes `ch3test`.
 8. Find the output pin. On the miner, stop the service first (`/etc/init.d/s19volt stop`: two programs must not
@@ -128,9 +134,9 @@ board. The physical row order on your board may look swapped, so **identify the 
    (it beeps to the chassis) and probe the empty connector. The pin that **swings 0 ↔ 3.3 V every 5 s** is the trim
    output (pin 16). Stop `ch3test` (it leaves the pin LOW) and power the miner off.
 9. Wire it:
-   - output pin (16) → 4.7 kΩ → PC817 pin 1 (the dot);
-   - PC817 pin 2 → a GND pin (14);
-   - capacitor across PC817 pins 1 and 2, **+ on the pin 1 side**.
+   - output pin (16) → 2.2 kΩ → middle point → 2.2 kΩ → PC817 pin 1 (the dot);
+   - capacitor from the middle point to a GND pin, **+ on the middle point**;
+   - PC817 pin 2 → a GND pin (14).
 10. Power on. `s19volt` starts at boot with the pin LOW.
 
 ## Verifying
@@ -140,10 +146,10 @@ board. The physical row order on your board may look swapped, so **identify the 
 2. **The wizard's trim sweep.** It steps the trim from 0 to 100 % in 2 % steps and records the voltage at each
    step. A drop of 0.15 V below the 0 % reading shows "✓ the mod works"; no such drop by 60 % stops it with "check
    the wiring". The 100 % point is the lowest voltage: with 33 kΩ it should settle around 8.8 V. If it goes much
-   lower, check the series resistor before going further. See [INSTALL.md, The setup wizard](INSTALL.md#the-setup-wizard).
+   lower, check the series resistor before going further. See [WIZARD.md](WIZARD.md#stages).
 
 If the voltage does not move: check the output pin with `ch3test toggle`, the PC817 orientation on both sides, the
-4.7 kΩ resistor, and the leads on R200.
+two 2.2 kΩ resistors and the capacitor, and the leads on R200.
 
 ## Limits
 
@@ -151,9 +157,9 @@ If the voltage does not move: check the output pin with `ch3test toggle`, the PC
   far over the APW12's ~250 A: an over-current trip at best, a dead PSU at worst. The software refuses to trim below
   `watts ÷ 200 A` (`max_amps` in `core.json`). Do not raise it.
 - **Fail-safe = stock voltage.** If `s19volt` stops, the pin goes LOW and the trim fades out over a few seconds:
-  more power, more heat. The software's chip-temperature cap covers that.
+  more power, more heat. The software's chip-temperature cap covers that while s19volt runs.
 - **Change voltage slowly.** A jump in voltage under load can drop boards at high power. The software moves the trim
-  in glides (5 % per 10 s).
+  in glides (5 % per 2 s). It drops the trim to 0 at once only right before bosminer stops, restarts or is paused.
 - **Latched chips.** Going below a level's floor can leave chips dead until the boards lose power. The software
   clears them with a soft power cycle (bosminer stop and start), and its searches step down from above the floor.
 - bosminer's own power figure is wrong while trimmed (it assumes stock voltage). Measure at the wall.
@@ -178,10 +184,12 @@ connector is empty. If anything does not match, it refuses to drive the pin. Ref
 | Other Zynq (C52/C55/C71) | unknown | verify with `ch3test` (it refuses on a mismatch) |
 | BeagleBone, Amlogic, CVITEK, BCB100 | — | not supported |
 
-Tested firmware: Braiins OS+ `2026-10-19-0-b3bb8db3-26.11-plus-nightly`, platform `zynq-bm3-am2`.
+Supported firmware: **Braiins OS+ 25.01, SD-card image only** (`2025-02-21-0-e05df053-25.01-plus`, stock bosminer
+md5 `10ed4f2707b9ad44f043e52b92ed7b54`). The installer refuses anything else. See
+[INSTALL.md, Firmware](INSTALL.md#firmware).
 
 ## History
 
-- **V1:** the optocoupler's LED was driven by an ESP32's DAC. The results table in the [README](../README.md) was
-  measured with it.
+- **V1:** the optocoupler's LED was driven by an ESP32's DAC. The results table in the [README](../README.md#results)
+  was measured with it.
 - **V2 (current):** the control board drives the optocoupler itself. It reaches the same voltages.

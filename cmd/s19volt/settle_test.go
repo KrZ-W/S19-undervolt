@@ -18,7 +18,7 @@ func samplesAt(t0 time.Time, n int, step time.Duration, f func(i int) settleSamp
 func TestVoltsSettled(t *testing.T) {
 	t0 := time.Now()
 	steady := func(i int) settleSample {
-		v := 11.8166 // read-back jitters by up to two ADC steps at trim 0 (seen at 900 W, 2026-11-30)
+		v := 11.8166 // read-back jitters by up to two ADC steps at trim 0 (seen at 900 W)
 		switch i % 3 {
 		case 0:
 			v = 11.7921
@@ -55,5 +55,24 @@ func TestVoltsSettled(t *testing.T) {
 	stage3 := samplesAt(t0, n, 15*time.Second, func(i int) settleSample { x := steady(i); x.stage = 3; return x })
 	if voltsSettled(stage3, 865, stage3[len(stage3)-1].at) {
 		t.Error("stage 3: want not settled")
+	}
+}
+
+// A settle one watcher saw serves a later wait for the same target since an earlier time, and nothing else.
+func TestLastSettleShared(t *testing.T) {
+	now := time.Now()
+	lastSettle.Lock()
+	lastSettle.w, lastSettle.at = 1440, now
+	lastSettle.Unlock()
+	defer func() { lastSettle.Lock(); lastSettle.w, lastSettle.at = 0, time.Time{}; lastSettle.Unlock() }()
+	var a, b, c settleWatch
+	if !a.check(1440, now.Add(-time.Minute)) {
+		t.Fatal("same target, settle after since: should count")
+	}
+	if b.check(1605, now.Add(-time.Minute)) {
+		t.Fatal("other target must not count")
+	}
+	if c.check(1440, now.Add(time.Minute)) {
+		t.Fatal("a settle before since must not count")
 	}
 }

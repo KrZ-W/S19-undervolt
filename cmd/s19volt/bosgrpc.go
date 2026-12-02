@@ -11,7 +11,7 @@ package main
 // where variant = the field name lower-cased without underscores (GetTunerState: "mode_state":
 // {"powertargetmodestate": ...}). GET /performance/mode is the exception: it answers the PerformanceMode oneof
 // without its wrapper ({"tunermode": ...}), and PUT takes the same. Verified side by side on BOS+ 26.11
-// (2026-11-27), which serves both APIs.
+// which serves both APIs.
 
 import (
 	"bytes"

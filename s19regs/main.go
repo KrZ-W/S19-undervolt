@@ -1,5 +1,5 @@
 // s19regs — proof-of-concept register reader for the S19 hashchain FPGA blocks under
-// Braiins OS+ (Zynq "am2" control board). Built 2026-11-17, see ../INVESTIGATION.md.
+// Braiins OS+ (Zynq "am2" control board). See ../INVESTIGATION.md.
 //
 // Layout (cross-checked against DCENT_OS, GPL-3, which recovered it from bosminer.bin and
 // read it live on a mining S19): one chain = 16 KB at a physical base 0x43C?0000, four
@@ -178,7 +178,7 @@ func mapChain(base uint64, write bool) ([]byte, func(), error) {
 
 // MMIO access must be atomic: Go has no volatile, and plain stores to the same address
 // with no load between are merged by the compiler — writeReg's header word was silently
-// deleted that way (2026-11-17: every write reached the FPGA as a lone value word).
+// deleted that way (every write reached the FPGA as a lone value word).
 func rd32(b []byte, off uint32) uint32 {
 	return atomic.LoadUint32((*uint32)(unsafe.Pointer(&b[off])))
 }
@@ -509,7 +509,7 @@ type tempCfg struct{ target, hot, dangerous float32 }
 
 // fanLayouts: where target_temp+dangerous_temp (sig) and hot_temp sit relative to the live fan target in
 // bosminer 25.01 (the supported build): temperatures first (target, dangerous, hot, 0), the fan speed 0x10 after
-// target_temp, then min_fans, min_fan_rpm, rpm_epsilon (read-only memory scan, 2026-11-27).
+// target_temp, then min_fans, min_fan_rpm, rpm_epsilon (read-only memory scan).
 var fanLayouts = []struct{ sig, hot int64 }{
 	{sig: -0x10, hot: -0x08},
 }

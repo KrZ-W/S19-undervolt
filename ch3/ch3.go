@@ -1,5 +1,5 @@
 // Package ch3 drives the PSU-trim optocoupler from the S19 control board's EMPTY 4th hashboard
-// connector (V2 of the trim mod, 2026-11-24): its reset line is an FPGA AXI GPIO output that nothing
+// connector (V2 of the trim mod): its reset line is an FPGA AXI GPIO output that nothing
 // uses when no board is plugged in.
 //
 // Safety rules, all enforced here:
@@ -7,8 +7,8 @@
 //     layout: reset block /amba_pl/gpio@41210000, 5 bits, boot default 0x10 (all resets LOW at boot);
 //   - refuse if plug-detect says a board is in the 4th connector (the pin is then a real reset line);
 //   - writes go through sysfs only (the kernel keeps a shadow register and serialises writes; the register
-//     also holds the boards' reset lines and the kernel's heartbeat LED: direct /dev/mem writes were tried on
-//     2026-11-25 and froze bosminer's chain monitor - never write it directly);
+//     also holds the boards' reset lines and the kernel's heartbeat LED: direct /dev/mem writes were tried and
+//     froze bosminer's chain monitor - never write it directly);
 //   - LOW = LED dark = stock voltage: Open starts low, Close ends low, glides never jump.
 package ch3
 

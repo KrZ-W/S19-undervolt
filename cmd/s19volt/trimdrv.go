@@ -1,6 +1,6 @@
 package main
 
-// PSU trim driver (V2, 2026-11-24): the control board drives the
+// PSU trim driver (V2): the control board drives the
 // optocoupler from the empty 4th hashboard connector's reset line with software PWM (package ch3).
 // The trim loop, glides, current limit and level changes only ever call drv.Set / Target / Applied.
 
@@ -28,7 +28,7 @@ func (t trimDriver) pwmStats() (float64, int64, string) {
 // pwmHz: the trim PWM rate. 1 kHz cost ~40 % of a CPU core on the control board (2 wake-ups per cycle, each
 // with system calls), starved s19volt's own web server and ran 10-15 points above the set duty. 300 Hz (~7 % CPU,
 // duty within ~1 point) with the drive filter pin -> 2.2k -> 470 uF -> 2.2k -> LED gives ~10-15 mV p-p ripple on
-// the 12 V output (scope, 2026-11-27); 100 Hz gave ~50-60 mV, and a capacitor directly across the LED ~300 mV.
+// the 12 V output (scope); 100 Hz gave ~50-60 mV, and a capacitor directly across the LED ~300 mV.
 const pwmHz = 300
 
 var drv *trimDriver // nil = no trim hardware (board layout not the tested one): stock voltage
@@ -52,7 +52,7 @@ func closeTrimDriver() {
 	}
 	// Straight to 0 (pin LOW = stock voltage) at once, no glide: raising the voltage is always safe, and the init
 	// system kills a process that is not gone ~5 s after SIGTERM — a glide (up to a minute) was cut mid-way and
-	// left the pin in an unknown state with the boards hashing (2026-11-26 20:27, trim was at 64 %).
+	// left the pin in an unknown state with the boards hashing (trim was at 64 %).
 	drv.SetNow(0)
 	drv.p.Close()
 }

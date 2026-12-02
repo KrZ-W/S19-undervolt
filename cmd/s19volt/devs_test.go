@@ -175,7 +175,7 @@ func devsReplyD1(el []int, mh, d1 []float64) []byte {
 	return []byte(s + `],"id":1}`)
 }
 
-// Two real reads 30 s apart (S19, 2000 W, 2026-11-26): Total MH says 56.9 / 19.9 / 58.0 TH/s (its lumps), Diff1
+// Two real reads 30 s apart (S19, 2000 W): Total MH says 56.9 / 19.9 / 58.0 TH/s (its lumps), Diff1
 // Work says ~23.9 / 23.0 / 24.3 TH/s, in line with bosminer's own 1-min rates (24.4 / 23.7 / 24.8). The window must
 // use Diff1 Work.
 func TestExactRatesDiff1RealLumps(t *testing.T) {

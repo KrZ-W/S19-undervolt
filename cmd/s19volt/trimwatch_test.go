@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// The trim watchdog's decision, on the 2026-11-26 sequences.
+// The trim watchdog's decision, on real sequences.
 func TestTrimWatchReason(t *testing.T) {
 	on := time.Date(2026, 11, 26, 21, 15, 51, 0, time.UTC) // trim came on
 	old := on.Add(-time.Hour)

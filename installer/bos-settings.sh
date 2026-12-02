@@ -31,7 +31,8 @@ toml_get() {
 # want: FILE|SECTION|KEY|VALUE|why
 WANT='T|performance_scaling|enabled|false|Dynamic Performance Scaling would change the power target by itself
 T|autotuning|enabled|true|the wizard and the level table need Braiins tuner
-T|fan_control|speed|15|bosminer starts the fans at this speed after every restart (was 25 %: an audible step up)'
+T|fan_control|speed|15|bosminer starts the fans at this speed after every restart (was 25 %: an audible step up)
+T|temp_control|hot_temp|85.0|above s19volt'"'"'s cap line (82 °C by default): at hot_temp Braiins forces the fans to 100 %, so the cap must act first'
 
 build() { # writes the corrected copies to /tmp; prints what differs
 	cp "$T" /tmp/bt.$$ || return 1
@@ -52,7 +53,7 @@ build
 changed=0
 cmp -s "$T" /tmp/bt.$$ || changed=1
 
-# temperatures: reported, never changed (they may be deliberate)
+# dangerous_temp: reported, never changed (it may be deliberate); hot_temp is set above (WANT)
 hot=$(toml_get "$T" temp_control hot_temp); dang=$(toml_get "$T" temp_control dangerous_temp)
 awk -v h="${hot:-0}" -v d="${dang:-0}" 'BEGIN {
 	if (h + 0 > 90) printf "   WARNING: [temp_control] hot_temp = %s (above 90 °C)\n", h

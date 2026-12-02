@@ -302,7 +302,7 @@ chip_hashrate{chip_addr="005",chip_in_domain="01",hashboard="2",type="error",vol
 	}
 }
 
-// The efficiency edge (owner rules 2026-11-26), on a line model (0.07 V per drive %).
+// The efficiency edge, on a line model (0.07 V per drive %).
 func TestDrivePlanEdge(t *testing.T) {
 	m := lineModel{11.8, 0.07}
 	small := driveStep(m.driveAt, 10.0, edgeStep)

@@ -9,13 +9,13 @@ import (
 	"time"
 )
 
-// ---- fixed test profile (owner 2026-11-25) ----
+// ---- fixed test profile ----
 // The wizard's early stage (the trim sweep: mod check, drive curve, floor) runs on ONE fixed manual profile: Braiins' tuner
 // off, one global frequency and one global voltage for every chip. The user knows the mod works within minutes
 // instead of after a full Braiins tune. Braiins' tuner comes back (pre-run target) right before the search.
-// CONSERVATIVE clock on purpose (owner): ~250 MHz for every user's range. High clocks at low voltage latched boards
+// CONSERVATIVE clock on purpose: ~250 MHz for every user's range. High clocks at low voltage latched boards
 // before; a low clock leaves the trim plenty of room before chips fail.
-// VOLTAGE = Braiins' MINIMUM PSU voltage (its floor; ~11.96 V on 26.11), not a "generous" value (owner): the tuned
+// VOLTAGE = Braiins' MINIMUM PSU voltage (its floor; ~11.96 V on 26.11), not a "generous" value: the tuned
 // levels run with Braiins requesting its floor and the trim lowers the board voltage FROM that floor, so the drive
 // curve (drive % -> board V) and the floor reading are only valid when measured from the same setpoint. Read from
 // GET /configuration/constraints when it exposes a voltage minimum, else fixedVoltFallback.
@@ -92,7 +92,7 @@ func fixedVoltage() (float64, string) {
 // (verified on the miner, see manualModeBody): shape taken from the public proto + the gateway's snake_case JSON
 // (GET /performance/mode answers {"tunermode":{...}}); the PUT bodies below are verified on BOS+ 26.11.
 func manualModeBody(mhz, volt float64) map[string]interface{} {
-	// Verified on BOS+ 26.11 (2026-11-25): PUT /performance/mode takes the oneof key without underscores at the top
+	// Verified on BOS+ 26.11: PUT /performance/mode takes the oneof key without underscores at the top
 	// ("manualmode" / "tunermode", as GET returns it), inner fields keep snake_case, and "hashboards" is required
 	// (empty = all boards use the global values). The switch restarts bosminer; chains come up at the given values.
 	return map[string]interface{}{"manualmode": map[string]interface{}{
@@ -176,7 +176,7 @@ func restoreTunerMode(watts int) error {
 }
 
 // leaveManual: every wizard exit and SIGTERM. No-op unless our manual mode may be on; a failed restore alerts
-// (the miner keeps the fixed profile: stock-region voltage, mid clocks - safe, but not what the owner set).
+// (the miner keeps the fixed profile: stock-region voltage, mid clocks - safe, but not what was configured).
 func leaveManual() {
 	w := manualRestoreW()
 	if w <= 0 {

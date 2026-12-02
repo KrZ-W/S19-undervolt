@@ -15,7 +15,7 @@ func TestDroopClock(t *testing.T) {
 		w, lo, hi, want float64
 	}{
 		{600, 0, 0, 135}, {2000, 0, 0, 496},
-		{estWall(fixT, 11.96), 0, 0, fixedMHz},            // the test profile's own load gives its own clock
+		{estWall(fixT, 11.96, 3), 0, 0, fixedMHz},         // the test profile's own load gives its own clock
 		{150, 0, 0, droopMHzLo}, {5000, 0, 0, droopMHzHi}, // sane bounds
 		{2000, 0, 400, 400}, {600, 200, 0, 200}, // Braiins' constraints
 		{2000, 0, 900, 496}, // a constraint wider than the sane bounds does not widen them

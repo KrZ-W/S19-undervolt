@@ -3,7 +3,7 @@ package main
 // guard.go — guards around the setup runs:
 //
 //   - run guard: while the wizard or a calibration sweep runs, every outside control (/api/control, /api/level,
-//     /fan?pct=, /boost, the wizard's listen test) is refused with 409 {"error":"setup running"}, and the core's
+//     the wizard's listen test) is refused with 409 {"error":"setup running"}, and the core's
 //     own loops (chip cap, trim loop, mode reconcile, power worker) stand down. The fan rule stands down during a
 //     calibration only; during the wizard it drives the fans live (core.go fanOwner: 15 %..the wizard's maximum,
 //     faster timings). The setup itself calls the internal functions, never the HTTP handlers.
@@ -13,6 +13,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -50,7 +51,7 @@ func setupBegin(who, ph string) (bool, string) {
 	return true, ""
 }
 
-// setupEnd gives the core back: phase idle and no setup owner, in one step (the power worker claims under the
+// setupEnd gives the core back: phase idle and no active setup, in one step (the power worker claims under the
 // same lock, so it never sees a half-ended setup).
 func setupEnd() {
 	coreMu.Lock()
@@ -69,6 +70,47 @@ func claimChange() bool {
 	}
 	phase, phaseSince = "change", time.Now()
 	return true
+}
+
+// ---- a setup run takes the miner from a running level change ----
+
+// preemptFlag: a wizard start / resume asked the running level change to give up (checked by every waitFor and at
+// changeTo's checkpoints; the change resumes the miner on its way out). errPreempted is that change's error.
+var (
+	preemptFlag  atomic.Bool
+	errPreempted = errors.New("preempted by a setup run")
+)
+
+// wizardClaim: setupBegin for the wizard, but a running level change (a thermostat request) gives up instead of
+// making the wizard wait ~10 min for it. Then a paused miner is resumed: the wizard's checks (fans,
+// boards) cannot work on a paused miner (e.g. the thermostat had paused it and the fan check failed).
+func wizardClaim() (bool, string) {
+	ok, busy := setupBegin("wizard", "wizard")
+	for try := 0; !ok && try < 3; try++ {
+		coreMu.Lock()
+		change := setupWho == "" && phase != "idle"
+		coreMu.Unlock()
+		if !change {
+			return false, busy
+		}
+		note("wizard: the running level change (%s) gives up for the setup run", busy)
+		preemptFlag.Store(true)
+		idleNow := waitUp(90*time.Second, time.Second, idle)
+		preemptFlag.Store(false)
+		if !idleNow {
+			return false, busy + " (did not stop)"
+		}
+		ok, busy = setupBegin("wizard", "wizard")
+	}
+	if !ok {
+		return false, busy
+	}
+	if r := read(); r.ok && r.paused {
+		note("wizard: the miner was paused - resuming it for the setup run")
+		_, _ = bos("PUT", "/actions/resume", nil)
+		waitUp(2*time.Minute, 5*time.Second, func() bool { r := read(); return r.ok && !r.paused && r.mining })
+	}
+	return true, ""
 }
 
 // ---- stop request (wizard and calibration): one shared flag, checked by every wait of a setup run ----
@@ -109,7 +151,7 @@ func refuseDuringSetup(w http.ResponseWriter) bool {
 	return true
 }
 
-// ---- what bosminer does to the voltage and the tune (verified on the 26.11 nightly log, 2026-11-25) ----
+// ---- what bosminer does to the voltage and the tune (verified on the 26.11 nightly log) ----
 //
 // Stage 4 is bosminer's steady state: a round every ~8.5 min ("Tune/all: S4 itN: target W ..." ends round N, then
 // "Stage 4: Profile tuned at ...", "itN+1: ramping to V", "Status: measuring performance ..."). None of those lines
@@ -449,7 +491,7 @@ func bosEventsSince(t time.Time) (set, retune string) {
 // waitStage4: a stage-4 round for target w logged after `since` and no "Setting voltage" for 30 s (bosminer has
 // finished its tune: a fresh one takes ~12 min, more at high power; a saved one is quick).
 // waitStage4: Braiins has finished its tune for w after since - a logged stage-4 round (26.x) or the shared settle
-// check (settleWatch: stage 4, target w, trim 0, board voltages steady; 25.01 logs no rounds). Before 2026-12-01 only
+// check (settleWatch: stage 4, target w, trim 0, board voltages steady; 25.01 logs no rounds). Previously only
 // the round line counted, so on 25.01 every level change sat 30 min at stock voltage before the trim.
 func waitStage4(w int, since time.Time, timeout time.Duration) bool {
 	defer waitingOnBraiins(w, "stage 4, settled")()
@@ -537,7 +579,7 @@ func minPowerTarget() (int, string) {
 	return fallbackMinTarget, "fallback (bosminer constraints not readable)" // not cached: retried next time
 }
 
-// ---- leaving a setup run (gap review 2026-11-25): never trimmed, never paused, the core takes over ----
+// ---- leaving a setup run - never trimmed, never paused, the core takes over ----
 
 // safeStop: trim back to 0 % at the setup pace, then the miner resumed (bosminer given time to answer first).
 // Every setup exit runs it: done, error, stop, panic.
@@ -584,6 +626,9 @@ func handBack(preW, preTarget int) {
 	}
 	setupEnd()
 	switch {
+	case ccfg.Paused && ccfg.Power == "live": // the thermostat wants no heat: back to its pause, not to a level
+		note("setup exit: the thermostat had paused mining - pausing again")
+		requestChange(0)
 	case w <= 0:
 		note("setup exit: no level to go back to")
 	case ccfg.Power == "live":

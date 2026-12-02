@@ -80,7 +80,7 @@ func TestClocksReached(t *testing.T) {
 	if clocksReached([]float64{68, 68, 70}, 250) || !clocksReached([]float64{250, 249, 250, 120}, 250) || clocksReached(nil, 250) {
 		t.Fatal("clocksReached")
 	}
-	if clocksReached([]float64{455, 460, 470}, 250) { // still on the previous tune (2026-11-25 run 7: passed in 1 s)
+	if clocksReached([]float64{455, 460, 470}, 250) { // still on the previous tune (passed in 1 s on a real run)
 		t.Fatal("clocksReached: faster old tune must not count")
 	}
 }

@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-// realSweep: the first real 0-100 % sweep (2026-11-25, 250 MHz test profile, ≈ 962 W target, read 2 %/4 s with
+// realSweep: the first real 0-100 % sweep (250 MHz test profile, ≈ 962 W target, read 2 %/4 s with
 // lag: stale duplicate reads at 42/44, 46/48, 56/58, 66/68).
 func realSweep() wizCurve {
 	c := wizCurve{Watts: 962}
@@ -55,7 +55,7 @@ func TestDriveModelRealData(t *testing.T) {
 	d, _ := m.Drive(9.99, 970)
 	t.Logf("745 W steps only: delta %.3f %%, k %.5f %%/W, n %d -> 9.99 V at 970 W: %.2f %% (measured 58.6)", m.Delta, m.K, m.N, d)
 	// 1.2 %: this sweep was read through the broken 1 kHz PWM (duty distorted, stale duplicates). On valid data
-	// (2026-11-26 run, fixed 100 Hz PWM) the smoothed fit predicts each level's answer drive within 0.40 % rms
+	// (fixed 100 Hz PWM) the smoothed fit predicts each level's answer drive within 0.40 % rms
 	// over 8 levels (the old 3-point median: 0.45 %).
 	if math.Abs(d-58.6) > 1.2 {
 		t.Errorf("9.99 V at 970 W: %.2f %%, want 58.6 ± 1.2", d)

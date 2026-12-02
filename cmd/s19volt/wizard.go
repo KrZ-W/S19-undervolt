@@ -20,23 +20,25 @@ package main
 //	         hold's mean, no corrections; each step judged as before, a soft reset after every failing step) ->
 //	         answer = the passing step with the best est. J/TH -> latch check of the answer (latchAnswer: from the last step if it
 //	         ran at or below the answer's voltage, else 5 min at the answer first; latched: soft reset,
-//	         +0.05 V as drive, measure again) -> clocks scaled to land on the watts
-//	table    a level table to review and apply
+//	         +0.05 V as drive, measure again) -> clocks scaled to land on the watts. Each finished level is
+//	         written to the heater's level table at once (applyWizTable); there is no separate table stage.
 //
-// Efficiency only (owner decision 2026-11-25): the answer is the passing step with the best est. J/TH (answerStep); the strict answer is gone.
+// Efficiency only: the answer is the passing step with the best est. J/TH (answerStep).
 // Fans: the core's fan rule (core.go fanRule) drives them LIVE during the whole run, between 15 % and the user's
 // maximum, so chips run at production-like temperature; a level's fan = the rule's fan when the level finishes.
 // While a setup runs, outside control is refused and the core's other loops stand down (guard.go).
 // Every trim move under load glides 5 % per 2 s (core.go glide); a soft reset sets trim 0 directly at the moment
 // bosminer cuts the board power. A board below 60 % of its baseline rate ends a descent or aborts a hold.
-// Without a power meter, efficiency is ESTIMATED as bosminer's power target × (V / V_stock)² — dynamic
-// chip power scales with V². The estimate ranks voltages and board counts; it is not a wall reading.
+// Without a power meter, wall power is ESTIMATED by the fitted model in core.go (estWallF: overhead + gain ×
+// bosminer target × clock factor × board share × (V / V_stock)^1.7). The estimate ranks voltages and board counts;
+// it is not a wall reading.
 //
-// Not built: resume. An interruption (stop, reboot, power loss) means starting again; results of
-// finished stages stay visible in /etc/s19volt/wizard.json.
+// Resume (resume.go): a stopped or interrupted run continues with its saved settings; finished levels are kept.
+// Extend (extend.go): a saved run continues with a new range. State: /etc/s19volt/wizard.json.
 //
 //	GET  /api/wizard                  state (monitor page)
-//	POST /api/wizard {"action":"start", inputs...} | {"action":"stop"} | {"action":"apply","trim_live":true}
+//	POST /api/wizard {"action":"start", inputs...} | {"action":"resume","redo_prep":false} | {"action":"extend", range...}
+//	POST /api/wizard {"action":"stop"} | {"action":"apply"} | {"action":"clear_levels","levels":[...]} | {"action":"clear_all"}
 //	POST /api/wizard {"action":"listen","fan":30}   fans to that level for 30 s, then back
 
 import (
@@ -56,13 +58,14 @@ import (
 )
 
 const (
-	minFan    = 15   // fixed: below this, problems appear even when the temperature reading looks fine
-	holdMin   = 5    // minutes of the stock baseline window and of a full hold (search parameters: search.go)
-	latchMin  = 3    // minutes of the latch window back at stock (owner 2026-11-25: 5 -> 3; the verdict now uses exact Total MH window averages and per-chip averaged data, the old "3 too noisy" was about single smoothed readings)
-	rankFr    = 0.97 // board ranking: a board "holds" a reading while it keeps this share of its stock rate
-	cleanOff  = 20 * time.Second
-	twoBoardW = 600 // fewer-boards option: 2 boards tested below this level
-	oneBoardW = 400 // ... and 1 board below this one
+	minFan     = 15   // fixed: below this, problems appear even when the temperature reading looks fine
+	holdMin    = 5    // minutes of the stock baseline window and of a full hold (search parameters: search.go)
+	latchMin   = 3    // minutes of the latch window back at stock (5 -> 3; the verdict now uses exact Total MH window averages and per-chip averaged data, the old "3 too noisy" was about single smoothed readings)
+	rankFr     = 0.97 // board ranking: a board "holds" a reading while it keeps this share of its stock rate
+	rankChipFr = 0.85 // board ranking (per-chip): a chip is weak in a trimmed hold below this share of its own stock work
+	cleanOff   = 20 * time.Second
+	twoBoardW  = 600 // fewer-boards option: 2 boards tested below this level
+	oneBoardW  = 400 // ... and 1 board below this one
 )
 
 type wizInputs struct {
@@ -419,7 +422,7 @@ func firstJobs(jobs []wizJob) int {
 
 // sweepStep / sweepSettle / sweepReads: the trim sweep's step (%), the wait after a step before reading (the trim
 // driver glides 0.5 s, the capacitor settles in ~3 s), then sweepReads board-voltage reads 1.5 s apart (~12 s)
-// averaged: single reads carried the ±0.3 V reading noise and stale values (the 2026-11-25 curve was jagged).
+// averaged: single reads carried the ±0.3 V reading noise and stale values (the curve was jagged).
 // About 20 s per point.
 const (
 	sweepStep   = 2.0
@@ -691,7 +694,7 @@ func windowChips(w measWin, on map[string]float64) {
 	}
 }
 
-// ---- the stock baseline: a sliding window during the settled-round wait (owner decision 2026-11-25) ----
+// ---- the stock baseline: a sliding window during the settled-round wait ----
 
 // rateSample: one 15-s reading of the baseline window with the parsed per-chip metrics at that moment (a few KB;
 // the raw metrics text is never kept).
@@ -818,8 +821,8 @@ func recoverBoards(fan, gateTarget int) error {
 	return errPowerCycle
 }
 
-// cleanApply is the one soft reset (the boards are about to lose power, so the trim is NOT glided down first —
-// owner decision 2026-11-25): pause (fans keep running) -> cool to <= 55 °C (no wait when already there) -> stop
+// cleanApply is the one soft reset (the boards are about to lose power, so the trim is NOT glided down first):
+// pause (fans keep running) -> cool to <= 55 °C (no wait when already there) -> stop
 // bosminer (it cuts the hashboard power) and set the trim to 0 directly at that moment (no load) -> act (e.g.
 // write clocks into the saved profile) while it is stopped -> off time -> start -> re-apply the fan (a restart
 // resets it; fan < minFan = the live fan rule's current fan) -> resume -> every enabled board hashing. Used by the
@@ -833,7 +836,8 @@ func cleanApply(fan, gateTarget int, off time.Duration, act func() error) (err e
 			wizEvent("clean", "soft reset: every board hashing")
 		}
 	}()
-	pre := read().rates // per-board rates before the reset: the "caught up" reference after it
+	r0 := read()
+	pre, retarget := catchUpRef(r0, gateTarget) // per-board rates before the reset: the "caught up" reference after it
 	wizLive("soft reset: pause, cooling to ≤ 55 °C before cutting hashboard power")
 	_, _ = bos("PUT", "/actions/pause", nil)
 	waitFor(4*time.Minute, 10*time.Second, func() bool { r := read(); return r.ok && r.chip <= 55 })
@@ -876,15 +880,18 @@ func cleanApply(fan, gateTarget int, off time.Duration, act func() error) (err e
 	gate := float64(gateTarget) / 1000 * 2.4
 	if waitFor(6*time.Minute, 15*time.Second, func() bool { r := read(); return r.ok && r.mining && r.minRate > gate }) {
 		// the fan again, now that bosminer is past its start-up minimum: the write before resume could not be
-		// confirmed while bosminer held 25 %, and the fan stayed there for a whole level (2026-11-25 18:53)
+		// confirmed while bosminer held 25 %, and the fan stayed there for a whole level
 		if fan >= minFan {
 			if out, err := fanSetCheck(fan, fanSet, 2*time.Minute); err != nil {
 				note("soft reset: fan %d %% not confirmed: %v %s", fan, err, out)
 			}
 		}
 		// hashing again is not steady yet: the 1-min board rates still climb after a restart, and a step started now
-		// reads that as a failure (two false fails + extra resets on the 2026-11-25 run). Wait for steady rates.
-		if len(pre) > 0 {
+		// reads that as a failure (two false fails + extra resets on a real run). Wait for steady rates.
+		if retarget {
+			// a new power target (a level's clean start): the rates before the reset belong to another power and can
+			// never be reached; the level's settle wait comes next anyway (6 min lost at each level start)
+		} else if len(pre) > 0 {
 			wizLive("soft reset: waiting for every board to reach %.0f %% of its rate before the reset", caughtUpFr*100)
 			waitFor(6*time.Minute, 10*time.Second, func() bool { r := read(); return r.ok && caughtUp(r.rates, pre, caughtUpFr) })
 		} else {
@@ -1228,10 +1235,10 @@ func wizRun(in wizInputs, resume, redoPrep bool) {
 	wizSet(func(s *wizState) { s.Miner = &id })
 	// bosminer may still be paused: a plug pulled during a soft reset (which pauses first) comes back paused, because
 	// Braiins keeps a pause across a reboot. A paused bosminer does not follow the fan setting, so the fan check below
-	// could never pass (2026-11-25 power-loss test). Resume is harmless on a miner that is already mining.
+	// could never pass (power-loss test). Resume is harmless on a miner that is already mining.
 	// The request is repeated until mining shows: right after a deploy or a restart mid soft reset, bosminer may still
 	// be starting and refuse (or not yet hear) a single resume, and the fan check then fails on a paused miner
-	// (2026-11-30, resume at 1300 W).
+	// (resume at 1300 W).
 	if r := read(); !r.mining {
 		wizLive("bosminer is paused: resuming mining before the fan check")
 		var lastErr error
@@ -1304,16 +1311,16 @@ func wizRun(in wizInputs, resume, redoPrep bool) {
 		fixT, fixMHz := fixedProfile()
 		fixV, fixVSrc := fixedVoltage() // Braiins' minimum PSU voltage: the setpoint every tuned level trims from
 		fx := &wizFixed{MHz: fixMHz, Volt: fixV, VoltSrc: fixVSrc, Target: fixT}
-		low, _ := clampTarget(in.MinW, mt)            // the fallback's level
-		testW := int(math.Round(estWall(fixT, fixV))) // the load the early stages run at (est. wall W)
+		low, _ := clampTarget(in.MinW, mt)               // the fallback's level
+		testW := int(math.Round(estWall(fixT, fixV, 3))) // the load the early stages run at (est. wall W)
 		wizLive("manual mode: %.0f MHz on all chips, %.2f V = Braiins' minimum (%s; tuner off)", fixMHz, fixV, fixVSrc)
 		err := setManualMode(fixMHz, fixV, restoreW)
 		if err == nil {
 			// The manual-mode switch restarts bosminer: the PSU starts high (~14.6 V) and steps down to the requested
 			// voltage while the chips ramp their clocks up from ~70 MHz. "Every board hashing" is true halfway through
 			// that ramp, so wait until the clocks have reached the profile and bosminer has stopped moving the PSU:
-			// voltage readings are wrong while the PSU steps (first test run 2026-11-25 failed on this). No steady-rate
-			// wait here (owner 2026-11-25): the sweep needs no reference rate (its hashing flags are information only).
+			// voltage readings are wrong while the PSU steps (a first test run failed on this). No steady-rate
+			// wait here: the sweep needs no reference rate (its hashing flags are information only).
 			wizLive("manual mode on: waiting until every board hashes")
 			if err = manualSettle(fixMHz, fixT); err == errPowerCycle {
 				fail("fixed", err)
@@ -1349,7 +1356,7 @@ func wizRun(in wizInputs, resume, redoPrep bool) {
 		remain()
 
 		// 3. trim sweep (same profile): 0 -> 100 % in sweepStep steps, the board voltage read after a short settle at
-		// every step. It is also the trim test (owner 2026-11-25, the separate 50 % stage is gone): as soon as a point is
+		// every step. It is also the trim test (the separate 50 % stage is gone): as soon as a point is
 		// modDV below the 0 % reading the page shows "the mod works"; no such point by modBy % stops the sweep and fails
 		// the stage. Boards that stop hashing do NOT end it (the floor belongs to the PSU + series resistor; a board
 		// dropping out at the test clock says nothing about low-clock levels): flagged per point, information only.
@@ -1478,7 +1485,7 @@ func wizRun(in wizInputs, resume, redoPrep bool) {
 				tooHot = lv.Watts
 			}
 			if idx == 0 && len(wizSnap().Ranking) == 0 {
-				rk := rankBoards(lv)
+				rk := rankLevel(lv)
 				wizSet(func(s *wizState) { s.Ranking = rk })
 			}
 			continue
@@ -1535,7 +1542,7 @@ func wizRun(in wizInputs, resume, redoPrep bool) {
 			tooHot = res.Watts
 		}
 		if idx == 0 { // the first job (3 boards, bottom of the range) ranks the boards
-			rk := rankBoards(res)
+			rk := rankLevel(res)
 			wizSet(func(s *wizState) { s.Ranking = rk })
 			note("wizard: board ranking (strongest first at low voltage): %v", rk)
 		}
@@ -1555,8 +1562,17 @@ func wizRun(in wizInputs, resume, redoPrep bool) {
 
 // caughtUpFr: after a soft reset the next step starts once every board is back to this share of its rate before the
 // reset. The 1-min board rates lag a restart; a step started earlier read a ramping board as below 60 % of stock and
-// aborted at 0 % trim (run 3, 2026-11-25). Replaces the 3-readings-within-3 % wait (~5 min) with the ramp itself.
+// aborted at 0 % trim (seen on a real run). Replaces the 3-readings-within-3 % wait (~5 min) with the ramp itself.
 const caughtUpFr = 0.90
+
+// catchUpRef: the rates the boards must get back to after a soft reset at gateTarget - the ones read just before it,
+// unless the reset also changes the power target (r.target != gateTarget): then there is no reference (retarget).
+func catchUpRef(r reading, gateTarget int) (pre map[string]float64, retarget bool) {
+	if r.ok && r.target > 0 && gateTarget > 0 && r.target != gateTarget {
+		return nil, true
+	}
+	return r.rates, false
+}
 
 // caughtUp: every board that had a rate before the reset is back to fr of it.
 func caughtUp(now, pre map[string]float64, fr float64) bool {
@@ -1607,7 +1623,7 @@ func applyWizTable() (int, error) {
 }
 
 // fanSetCheck: s19regs confirms the live fan address by seeing the PWM move, so a target equal to the current PWM
-// cannot be confirmed (run 7, 2026-11-25: bosminer had just started and held its 25 % minimum; setting the 25 %
+// cannot be confirmed (bosminer had just started and held its 25 % minimum; setting the 25 %
 // maximum failed on all 16 candidates). Nudge 2 % away first, then the target; retry until max (bosminer may still
 // be starting).
 func fanSetCheck(pct int, set func(int) (string, error), max time.Duration) (string, error) {
@@ -1634,7 +1650,7 @@ func fanSetCheck(pct int, set func(int) (string, error), max time.Duration) (str
 	}
 }
 
-// sweepComplete: the sweep counts only if it reached 100 % and the mod check passed. Run 7 (2026-11-25): bosminer
+// sweepComplete: the sweep counts only if it reached 100 % and the mod check passed. On a real run bosminer
 // restarted mid-sweep, the sweep ended at 4 % on "no voltage reading", and that was kept as the floor (11.82 V).
 func sweepComplete(lastDuty float64, modOK bool, status string) error {
 	if lastDuty < 100-sweepStep/2 {
@@ -1711,8 +1727,79 @@ func levelResult(l wizLevel, err error) string {
 // prevRes: the last resolved level for a board set (prediction for the next one: +100 W needs only a little more V).
 type prevRes struct{ W, V float64 }
 
+// predictMargin: the first step goes this much above the prediction - a pass costs no soft reset, a fail costs one.
+const predictMargin = 0.05
+
+// predictV: the first step's voltage from this miner's finished levels. The voltage a level needs follows its chips'
+// clock, i.e. the stock hashrate per enabled board, whatever the board count (measured: 2 boards at 238 MHz needed
+// 9.76 V where the 115 MHz 2-board level held 9.42 V; the old prediction started from 9.42 and failed three steps).
+// A straight line through the 4 finished levels nearest in TH/s per board (never sloping down), at perBoard, plus
+// predictMargin. false with fewer than 3 usable levels.
+func predictV(levels []wizLevel, perBoard float64) (float64, bool) {
+	type pt struct{ x, y float64 }
+	var pts []pt
+	for _, l := range levels {
+		if l.Status == "done" && l.V > 0 && l.THs > 0 && len(l.Boards) > 0 {
+			pts = append(pts, pt{l.THs / float64(len(l.Boards)), l.V})
+		}
+	}
+	if perBoard <= 0 || len(pts) < 3 {
+		return 0, false
+	}
+	sort.Slice(pts, func(i, j int) bool { return math.Abs(pts[i].x-perBoard) < math.Abs(pts[j].x-perBoard) })
+	if len(pts) > 4 {
+		pts = pts[:4]
+	}
+	var mx, my float64
+	for _, p := range pts {
+		mx += p.x / float64(len(pts))
+		my += p.y / float64(len(pts))
+	}
+	var sxy, sxx float64
+	for _, p := range pts {
+		sxy += (p.x - mx) * (p.y - my)
+		sxx += (p.x - mx) * (p.x - mx)
+	}
+	slope := 0.0
+	if sxx > 0 {
+		slope = math.Max(0, sxy/sxx)
+	}
+	return r2(my + slope*(perBoard-mx) + predictMargin), true
+}
+
 // load: the drive-point key of this level (bosminer target x the clock factor in force).
 func (r *levelRun) load() int { return int(math.Round(float64(r.t0) * r.scale)) }
+
+// holdRefTHs: per-board stock TH/s at which a step holds its normal length; slower boards hold longer (holdX).
+const holdRefTHs = 6.5
+
+// holdX: how much longer this level's step holds run: holdRefTHs / the boards' stock TH/s, between 1 and 2. A hold
+// counts hashes; at 300 W on 3 boards (~3.3 TH/s each) a 5-min hold swung ±5 % between neighbouring steps
+// as much as a real voltage edge. 2x the time ~ 1/sqrt(2) of the noise.
+func (r *levelRun) holdX() float64 {
+	n := 3
+	if r.l != nil && len(r.l.Boards) > 0 {
+		n = len(r.l.Boards)
+	}
+	if r.baseTH <= 0 {
+		return 1
+	}
+	return math.Max(1, math.Min(2, holdRefTHs/(r.baseTH/float64(n))))
+}
+
+// dropRef: the per-board rates the drop guard (60 %) compares with - the stock rates at the clocks in force. After a
+// clock correction (scale < 1) a healthy board hashes scale x its stock rate; previously the guard kept the
+// stock-clock rates and read that as a drop.
+func (r *levelRun) dropRef() map[string]float64 {
+	if r.base == nil || r.scale <= 0 || r.scale == 1 {
+		return r.base
+	}
+	out := make(map[string]float64, len(r.base))
+	for b, v := range r.base {
+		out[b] = v * r.scale
+	}
+	return out
+}
 
 // drive: the starting drive for voltage v at this level (startDrive over the curves and every measured point).
 func (r *levelRun) drive(v float64) float64 {
@@ -1768,7 +1855,7 @@ func (r *levelRun) noSettle() {
 }
 
 // baseline: the settled-round wait after the level change (tChange) with the stock baseline measured DURING it as a
-// sliding holdMin window (owner decision 2026-11-25). From Braiins' stage 4 at t0, every 15 s: board readings and
+// sliding holdMin window. From Braiins' stage 4 at t0, every 15 s: board readings and
 // the metrics text into a rolling buffer; a "Setting voltage" or a retune line discards it (the window restarts).
 // The settled-round rule is unchanged (waitSettled's condition and timeout). Once it holds, the baseline = the last
 // holdMin of the buffer if it covers that, else measuring continues (still discarding) until it does. The values
@@ -1930,7 +2017,7 @@ func (r *levelRun) judge(d float64, rates map[string]float64, th, chip, vm float
 		}
 	}
 	if th > 0 {
-		st.JTH = math.Round(estWallF(r.t0, vm, r.scale)/th*100) / 100
+		st.JTH = math.Round(estWallF(r.t0, vm, r.scale, len(r.l.Boards))/th*100) / 100
 	}
 	if r.baseWeak != nil && lastChips != nil {
 		st.Weak = newWeakList(weakChips(lastChips, lastFreqs, weakFr), r.baseWeak)
@@ -1967,9 +2054,9 @@ func (r *levelRun) hold(d float64, short bool) (wizStep, error) {
 		glideZero()
 		return wizStep{Drive: r2(d), Dropped: e.Error(), Full: !short}, nil
 	}
-	if err := glide(d, wizSleep, func() bool { return dropCheck(read(), r.base) != nil }); err != nil {
+	if err := glide(d, wizSleep, func() bool { return dropCheck(read(), r.dropRef()) != nil }); err != nil {
 		if errors.Is(err, errAborted) {
-			if e, ok := dropCheck(read(), r.base).(errBoardDrop); ok {
+			if e, ok := dropCheck(read(), r.dropRef()).(errBoardDrop); ok {
 				return dropped(e)
 			}
 		}
@@ -1978,9 +2065,11 @@ func (r *levelRun) hold(d float64, short bool) (wizStep, error) {
 		}
 		return wizStep{}, err
 	}
-	first := time.Duration(holdMin) * time.Minute
+	hx := r.holdX() // slow boards (few hashes per minute) hold longer, so noise does not decide the step
+	full := time.Duration(float64(holdMin) * hx * float64(time.Minute))
+	first := full
 	if short {
-		first = time.Duration(shortMin) * time.Minute
+		first = time.Duration(float64(shortMin) * hx * float64(time.Minute))
 	}
 	// a bosminer restart under the hold (its Total MH counters went backwards): the window is invalid, the step is
 	// thrown out and redone (measure, like a "Setting voltage")
@@ -1988,7 +2077,7 @@ func (r *levelRun) hold(d float64, short bool) (wizStep, error) {
 		return wizStep{Drive: r2(d), Invalid: err.Error(), Full: !short}, nil
 	}
 	r.phaseMark("hold", first)
-	rates, th, chip, vm, err := avgRates(first, r.base)
+	rates, th, chip, vm, err := avgRates(first, r.dropRef())
 	if e, ok := err.(errBoardDrop); ok {
 		return dropped(e)
 	} else if counterReset(err) {
@@ -1999,10 +2088,10 @@ func (r *levelRun) hold(d float64, short bool) (wizStep, error) {
 	bv := mixVolts(lastBVolts, nil, 1, 0)
 	st := r.judge(d, rates, th, chip, vm, !short)
 	if short && !(st.Pass && st.JTH < r.bestJTH) {
-		r.live("drive %.1f %% (%.2f V avg) looked off in the short check - extending to %d min", d, vm, holdMin)
-		r.phaseMark("hold", time.Duration(holdMin)*time.Minute)
+		r.live("drive %.1f %% (%.2f V avg) looked off in the short check - extending to %.0f min", d, vm, full.Minutes())
+		r.phaseMark("hold", full)
 		d0, chips1, src1 := lastDevs[0], lastChips, lastChipSrc
-		r2s, th2, chip2, vm2, err := avgRates(time.Duration(holdMin-shortMin)*time.Minute, r.base)
+		r2s, th2, chip2, vm2, err := avgRates(full-first, r.dropRef())
 		if e, ok := err.(errBoardDrop); ok {
 			return dropped(e)
 		} else if counterReset(err) {
@@ -2032,7 +2121,7 @@ func (r *levelRun) hold(d float64, short bool) (wizStep, error) {
 	return st, nil
 }
 
-// measure: hold (one drive) + profile guard (gap-review rulings + the 26.11 log, 2026-11-25). bosminer events since the last good
+// measure: hold (one drive) + profile guard (the 26.11 log). bosminer events since the last good
 // step are checked before the hold and after it:
 //   - a "Setting voltage" (stage-4 settling) moved the board voltage under the hold: the step is thrown out, trim
 //     glides to 0, wait for a settled round, redo; no own limit;
@@ -2045,7 +2134,7 @@ func (r *levelRun) measure(d float64, short bool) (wizStep, error) {
 	for {
 		// A fresh Braiins tune (the level's first, or one Braiins made after retuning mid-level) gets its stored
 		// hashrate set to 90 % BEFORE any trimmed step: one soft reset, bosminer reads the file only at start.
-		// Right after a fresh tune Braiins retunes on a SINGLE failed stage-4 check (2026-11-26, 500 W: boards
+		// Right after a fresh tune Braiins retunes on a SINGLE failed stage-4 check (500 W: boards
 		// 98.0/95.4/96.2 % against 99.4/98.9/99.5 % at baseline during step 1 -> "profile failed, retuning").
 		if !lowered && tunesPending() {
 			lowered = true
@@ -2130,7 +2219,7 @@ func (r *levelRun) step(d float64, short bool) (wizStep, bool, error) {
 	return st, pass, nil
 }
 
-// failReset: the soft reset after a failing step, before the next step (owner 2026-11-25).
+// failReset: the soft reset after a failing step, before the next step .
 func (r *levelRun) failReset(d float64) error {
 	r.live("drive %.1f %% failed - soft reset before the next step", d)
 	if err := r.clean(nil); err != nil && fatal(err) {
@@ -2142,7 +2231,7 @@ func (r *levelRun) failReset(d float64) error {
 	return nil
 }
 
-// Latch check of the answer (owner decision 2026-11-25, the cheap rule; latching only gets worse at lower voltage =
+// Latch check of the answer (the cheap rule; latching only gets worse at lower voltage =
 // more drive). sinceReset = indices of the steps measured since the last soft reset, in order.
 //
 //	(a) the last step ran at or below the answer's voltage (drive >= the answer's): straight back to stock and
@@ -2242,12 +2331,12 @@ func (r *levelRun) latchAnswer(ai int) (bool, []string, bool, error) {
 	}
 	r.live("latch check: %d min at the answer (drive %.1f %%) first", latchHoldMin, ad)
 	r.latchPhase(false)
-	if err := glide(ad, wizSleep, func() bool { return dropCheck(read(), r.base) != nil }); err != nil && !errors.Is(err, errAborted) {
+	if err := glide(ad, wizSleep, func() bool { return dropCheck(read(), r.dropRef()) != nil }); err != nil && !errors.Is(err, errAborted) {
 		if _, ok := err.(errBoardDrop); !ok {
 			return false, nil, false, err
 		}
 	}
-	if _, _, _, _, err := avgRates(latchHoldMin*time.Minute, r.base); err != nil && !counterReset(err) {
+	if _, _, _, _, err := avgRates(latchHoldMin*time.Minute, r.dropRef()); err != nil && !counterReset(err) {
 		if _, ok := err.(errBoardDrop); !ok {
 			return false, nil, false, err
 		}
@@ -2287,7 +2376,7 @@ func (r *levelRun) latchCheck() (bool, []string, bool, error) {
 	if r.baseWeak != nil && lastChips != nil {
 		known, latched = true, newWeakList(weakChips(lastChips, lastFreqs, weakFr), r.baseWeak)
 	}
-	down := boardDropped(read().rates, r.base, dropFr) != ""
+	down := boardDropped(read().rates, r.dropRef(), dropFr) != ""
 	wizEvent("latch", "%d W: latch check at stock: %s", r.l.Watts, latchText(known, latched, down))
 	return known, latched, down, nil
 }
@@ -2295,7 +2384,7 @@ func (r *levelRun) latchCheck() (bool, []string, bool, error) {
 // answer: one passing step as the level's answer.
 func (r *levelRun) answer(i int) *wizAnswer {
 	s := r.l.Steps[i]
-	return &wizAnswer{V: s.V, Drive: s.Drive, EstW: math.Round(estWallF(r.t0, s.V, 1)), THs: s.THs, JTH: s.JTH,
+	return &wizAnswer{V: s.V, Drive: s.Drive, EstW: math.Round(estWallF(r.t0, s.V, 1, len(r.l.Boards))), THs: s.THs, JTH: s.JTH,
 		NewWeak: append([]string{}, s.Weak...), Step: i}
 }
 
@@ -2309,7 +2398,7 @@ func searchLevel(lv wizLevel, in wizInputs, curves []wizCurve, upd func(func(*wi
 	l := lv
 	r := &levelRun{in: in, l: &l, upd: upd, curves: curves, scale: 1}
 	mt, _ := minPowerTarget()
-	t0, raised := clampTarget(targetFor(W, refVolt(W)), mt) // first guess: the reference miner's best voltage
+	t0, raised := clampTarget(targetFor(W, refVolt(W), len(lv.Boards)), mt) // first guess: the reference miner's best voltage
 	r.t0 = t0
 	if raised {
 		l.MinTarget = mt
@@ -2389,7 +2478,7 @@ func searchLevel(lv wizLevel, in wizInputs, curves []wizCurve, upd func(func(*wi
 		r.baseWeak = weakChips(lastChips, lastFreqs, weakFr)
 		l.StockWeak = newWeakList(r.baseWeak, nil)
 	}
-	l.StockW = math.Round(estWall(t0, vs))
+	l.StockW = math.Round(estWall(t0, vs, len(lv.Boards)))
 	l.StockJT = l.StockW / math.Max(0.1, th0)
 	if raised {
 		l.Note = fmt.Sprintf("power target raised to Braiins' minimum %d W", mt)
@@ -2403,7 +2492,9 @@ func searchLevel(lv wizLevel, in wizInputs, curves []wizCurve, upd func(func(*wi
 	// 3. gallop + bisection in drive space (search.go): first step at the predicted voltage's drive
 	floor := wizSnap().Floor
 	vp, stepV := refVolt(W), gallopStep1 // predicted best voltage: the reference miner...
-	if prev != nil && prev.V > 0 {       // ...or better, the last resolved level plus the reference miner's step between the two
+	if pv, ok := predictV(wizSnap().Levels, r.baseTH/float64(max(1, len(lv.Boards)))); ok {
+		vp, stepV = pv, gallopStepNext // ...or this miner's finished levels at a similar clock (any board count)
+	} else if prev != nil && prev.V > 0 { // ...or the last resolved level plus the reference miner's step between the two
 		vp, stepV = prev.V+(refVolt(W)-refVolt(prev.W)), gallopStepNext
 	}
 	l.Pred = r2(vp)
@@ -2505,7 +2596,7 @@ func searchLevel(lv wizLevel, in wizInputs, curves []wizCurve, upd func(func(*wi
 		ai = -1
 	}
 	if ai < 0 { // no safe trimmed answer: the level runs at stock voltage
-		l.V, l.EstW, l.THs = 0, math.Round(estWall(t0, vs)), th0
+		l.V, l.EstW, l.THs = 0, math.Round(estWall(t0, vs, len(lv.Boards))), th0
 		l.EstJTH = l.EstW / math.Max(0.1, th0)
 		l.Status, l.Answer = "done", "stock"
 		why := "no passing trimmed voltage"
@@ -2538,12 +2629,20 @@ func searchLevel(lv wizLevel, in wizInputs, curves []wizCurve, upd func(func(*wi
 	// 5. land on the round wattage by scaling clocks (never a new Braiins tune): soft reset with the clocks written
 	// into the saved stage-4 entry, then re-confirm the answer (one confirmUp step up if higher clocks need it)
 	f := 1.0
-	if est := estWall(t0, l.V); math.Abs(est-W) > 25 {
-		f = (W - powOverhead) / (powGain * float64(t0) * math.Pow(l.V/powRefV, powExp))
+	est := estWall(t0, l.V, len(lv.Boards))
+	if l.MinTarget > 0 && est > W {
+		// Braiins would not go below this target, i.e. not below these clocks: slowing them further failed on the first
+		// real try (359 W on 3 boards: ~80 -> ~68 MHz, a board collapsed). The level keeps its real power;
+		// lower power is the fewer-board levels' job.
+		l.Note = strings.TrimPrefix(l.Note+fmt.Sprintf("; at Braiins' minimum target: no clock correction (lands at ≈%.0f W)", est), "; ")
+		wizEvent("clock", "%d W: at Braiins' minimum target %d W - no clock correction, lands at ≈%.0f W", lv.Watts, t0, est)
+	} else if math.Abs(est-W) > 25 {
+		f = (W - powOverhead) / (powGain * float64(t0) * boardShare(len(lv.Boards)) * math.Pow(l.V/powRefV, powExp))
 		f = math.Max(0.85, math.Min(1.15, f))
 		nb := len(lv.Boards)
 		orig, oerr := profileEntriesSaved(t0, nb) // to put the clocks back if the scaled ones do not hold
 		r.live("lands at ≈%.0f W - scaling clocks x%.3f with a soft reset", est, f)
+		wizEvent("clock", "%d W: lands at ≈%.0f W - clocks x%.3f (soft reset), then the answer is re-confirmed", lv.Watts, est, f)
 		if oerr != nil {
 			l.Note = strings.TrimPrefix(l.Note+"; clock correction skipped (saved tune unreadable: "+oerr.Error()+")", "; ")
 			f = 1
@@ -2566,7 +2665,9 @@ func searchLevel(lv wizLevel, in wizInputs, curves []wizCurve, upd func(func(*wi
 				}
 				l.Steps = append(l.Steps, st)
 				upd(func(x *wizLevel) { x.Steps = l.Steps })
-				if ok = holds(st); ok {
+				ok = holds(st)
+				wizEvent("clock", "%d W: clocks x%.3f, confirm %d at %s: %s", lv.Watts, f, try+1, vAvgText(st.V), map[bool]string{true: "holds", false: "does not hold"}[ok])
+				if ok {
 					l.V, l.THs, l.Drive = st.V, st.THs, st.Drive
 				} else if try == 0 {
 					if err := r.clean(nil); err != nil && fatal(err) {
@@ -2581,6 +2682,7 @@ func searchLevel(lv wizLevel, in wizInputs, curves []wizCurve, upd func(func(*wi
 			}
 			if !ok { // never leave scaled clocks saved for a level they did not hold at: put the originals back
 				r.live("clocks x%.3f did not hold - restoring the original clocks (soft reset)", f)
+				wizEvent("clock", "%d W: clocks x%.3f did not hold - original clocks restored (soft reset)", lv.Watts, f)
 				if err := r.clean(func() error { return restoreProfileEntries(orig) }); err != nil {
 					if fatal(err) {
 						return l, err
@@ -2599,7 +2701,7 @@ func searchLevel(lv wizLevel, in wizInputs, curves []wizCurve, upd func(func(*wi
 	}
 	glideZero()
 	l.Clock = f
-	l.EstW = math.Round(estWallF(t0, l.V, f))
+	l.EstW = math.Round(estWallF(t0, l.V, f, len(lv.Boards)))
 	l.EstJTH = l.EstW / math.Max(0.1, l.THs)
 	l.Fan = fanNow(in.MaxFan) // the live fan rule's fan at the end of the level: its default fan
 	r.profileEnd()
@@ -2650,6 +2752,65 @@ func abs(a int) int {
 
 // rankBoards: strongest -> weakest at low voltage = the board that stayed at its rate down to the lowest voltage
 // (the lowest step where it kept rankFr of its stock rate; steps are not in voltage order with gallop + bisection).
+// rankLevel: the board ranking from a finished level - per-chip data first (rankBoardsChips), the board rates only
+// when the level has no per-chip data (stock firmware without the patch).
+func rankLevel(l wizLevel) []string {
+	chipMu.Lock()
+	snaps := append([]chipSnap(nil), wizChips[l.Index]...)
+	chipMu.Unlock()
+	if r := rankBoardsChips(snaps); r != nil {
+		return r
+	}
+	return rankBoards(l)
+}
+
+// rankBoardsChips ranks boards strongest first by how many of their chips go weak under the trim: over every trimmed
+// hold of the level, count the chips below rankChipFr of their own stock work. Board totals at low power are too
+// noisy to rank on (boards 2 and 3 tied on them and the board number decided); per-chip counts separate
+// boards clearly (board 1: 1.7 weak chips per hold, boards 2 / 3: 7.5 / 6.6 over the whole run). Ties: board number.
+// nil when there is no stock snapshot or no trimmed hold with chip data.
+func rankBoardsChips(snaps []chipSnap) []string {
+	var base map[string][]float64
+	for _, s := range snaps {
+		if s.Label == "stock" && len(s.Chips) > 0 {
+			base = s.Chips
+			break
+		}
+	}
+	if base == nil {
+		return nil
+	}
+	weak, holds := map[string]int{}, 0
+	for _, s := range snaps {
+		if s.Label == "stock" || len(s.Chips) == 0 {
+			continue
+		}
+		holds++
+		for b, chips := range s.Chips {
+			ref := base[b]
+			for i, v := range chips {
+				if i < len(ref) && ref[i] > 0 && v >= 0 && v < rankChipFr*ref[i] {
+					weak[b]++
+				}
+			}
+		}
+	}
+	if holds == 0 {
+		return nil
+	}
+	out := []string{}
+	for b := range base {
+		out = append(out, b)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if weak[out[i]] != weak[out[j]] {
+			return weak[out[i]] < weak[out[j]]
+		}
+		return out[i] < out[j]
+	})
+	return out
+}
+
 func rankBoards(l wizLevel) []string {
 	if len(l.Steps) == 0 {
 		return nil
@@ -2827,7 +2988,7 @@ func handleWizard(w http.ResponseWriter, r *http.Request) {
 			bad("voltage margin must be 0..0.2 V")
 			return
 		}
-		if ok, busy := setupBegin("wizard", "wizard"); !ok {
+		if ok, busy := wizardClaim(); !ok {
 			bad("core busy (" + busy + ")")
 			return
 		}
@@ -2858,7 +3019,7 @@ func handleWizard(w http.ResponseWriter, r *http.Request) {
 			bad("no trim output on this control board")
 			return
 		}
-		if ok, busy := setupBegin("wizard", "wizard"); !ok {
+		if ok, busy := wizardClaim(); !ok {
 			bad("core busy (" + busy + ")")
 			return
 		}
@@ -2896,7 +3057,7 @@ func handleWizard(w http.ResponseWriter, r *http.Request) {
 			bad(err.Error())
 			return
 		}
-		if ok, busy := setupBegin("wizard", "wizard"); !ok {
+		if ok, busy := wizardClaim(); !ok {
 			bad("core busy (" + busy + ")")
 			return
 		}

@@ -1,13 +1,14 @@
 package main
 
-// answer.go — a wizard level's step rule and answer (owner decision 2026-11-25: EFFICIENCY ONLY; the strict
-// answer, its input and its columns are gone).
+// answer.go — a wizard level's step rule and answer (efficiency only).
 //
-// Every measured step is judged by stepPass (unchanged rule, formerly called "strict"): <= 1 chip newly weak vs
-// the fresh tune AND total TH/s >= 96 % of the fresh tune AND chips <= target + 6 °C. The answer is the lowest
-// passing step (most drive) of the gallop + bisection (search.go). It feeds the table only if it is safe: back at stock voltage,
-// no chip that was healthy in the baseline stays weak (latched). A latch raises the answer (search.go); after the
-// raise cap the level runs at stock voltage. Old wizard.json files with strict fields still load (ignored).
+// Every measured step is judged by stepPass: every enabled board's mcr (its share of its stock rate) >= passBoard
+// (0.90) AND the hottest chip <= chip target + chipHotMarg (6 °C). Weak chips do not fail a step; they only mark
+// the edge of the search (search.go). The answer is the usable passing step with the best (lowest) estimated J/TH
+// (answerStep); it must beat the stock baseline by beatStockFr (1 %), else the level runs at stock voltage. It feeds
+// the table only if it is safe: back at stock voltage, no chip that was healthy in the baseline stays weak
+// (latched). A latch raises the answer (wizard.go searchLevel); after the raise cap the level runs at stock
+// voltage. Old wizard.json files with strict fields still load (ignored).
 // Pure functions only (unit-tested in answer_test.go).
 
 import (
@@ -18,7 +19,7 @@ import (
 const (
 	passBoard = 0.90 // step passes: EVERY board's mcr (Braiins' per-chip hashrate vs the clocks, the measure its own
 	// stage-4 check uses) >= this. Braiins retunes ~3-4 points under its stored hashrate, set to 90 % before any
-	// trimmed step: ~86-87 %. (Owner 2026-11-26: a 22.4 J/TH step failed on a Diff1 per-board share of 91 % while
+	// trimmed step: ~86-87 %. (a 22.4 J/TH step failed on a Diff1 per-board share of 91 % while
 	// its mcr was 97.1 %: Diff1 per board is +-3-6 % at 500-700 W, so it no longer decides.) Weak chips do not fail
 	// a step; they still mark the edge of the search (search.go).
 	chipHotMarg  = 6.0  // °C above the chip target that still counts as fine during a step
@@ -39,14 +40,14 @@ type wizAnswer struct {
 }
 
 // stepPass: the per-step rule. minShare = the lowest board's share of its own stock rate. Weak chips are not part
-// of it (owner 2026-11-26): a step with a few weak chips that keeps every board >= passBoard passes. minShare =
+// of it: a step with a few weak chips that keeps every board >= passBoard passes. minShare =
 // the lowest board's mcr (its share of its stock rate when there is no per-chip data).
 func stepPass(minShare, ths, chip, chipTarget float64) bool {
 	return ths > 0 && minShare >= passBoard && chip <= chipTarget+chipHotMarg
 }
 
 // beatStockFr: a trimmed answer must be at least this much better (lower J/TH) than the level's stock baseline, or
-// the level runs at stock voltage (owner 2026-11-26: the tuned 2000 W ran 26.9 J/TH against 26.4 at stock — the
+// the level runs at stock voltage (the tuned 2000 W ran 26.9 J/TH against 26.4 at stock — the
 // trim saved 1.8 % power and cost 3.7 % hashrate).
 const beatStockFr = 0.01
 
@@ -59,9 +60,9 @@ func beatsStock(jth, stockJTH float64) bool {
 func (s wizStep) usable() bool { return s.Invalid == "" && s.Dropped == "" && s.THs > 0 && s.JTH > 0 }
 
 // answerStep: index of the usable passing step with the best (lowest) estimated J/TH; equal J/TH -> the less drive
-// (higher voltage, more margin). The chip rule still decides pass/fail. It was "the most drive" until 2026-11-25:
+// (higher voltage, more margin). The chip rule still decides pass/fail. It used to be "the most drive":
 // below the knee steps keep passing while every chip loses a little hashrate, so the lowest passing voltage was the
-// least efficient (run 7, 600 W: 9.81 V 23.04 J/TH chosen over 9.64 V 23.35).
+// least efficient (at 600 W: 9.81 V 23.04 J/TH chosen over 9.64 V 23.35).
 func answerStep(steps []wizStep) int {
 	best := -1
 	for i, s := range steps {

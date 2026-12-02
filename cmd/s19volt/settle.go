@@ -9,6 +9,7 @@ package main
 import (
 	"regexp"
 	"strconv"
+	"sync"
 	"time"
 )
 
@@ -89,11 +90,25 @@ type settleWatch struct{ samples []settleSample }
 
 // check takes one metrics sample per call (callers poll every 15 s) and reports whether Braiins at target w has
 // settled since `since`.
+// lastSettle: the last settle any watcher saw (target, when). A later wait for the same target since an earlier time
+// takes it at once, so a level change's settle (changeTo) also serves the wizard's baseline wait right after it.
+var lastSettle struct {
+	sync.Mutex
+	w  int
+	at time.Time
+}
+
 func (sw *settleWatch) check(w int, since time.Time) bool {
 	stMu.Lock()
 	ok := tune.settledSince(w, since)
 	stMu.Unlock()
 	if ok {
+		return true
+	}
+	lastSettle.Lock()
+	seen := lastSettle.w == w && lastSettle.at.After(since)
+	lastSettle.Unlock()
+	if seen {
 		return true
 	}
 	s, good := takeSettleSample()
@@ -106,6 +121,9 @@ func (sw *settleWatch) check(w int, since time.Time) bool {
 	}
 	if voltsSettled(sw.samples, w, s.at) {
 		note("Braiins settled at %d W: stage 4, board voltages within %.3f V for %.1f min at trim 0", w, settleTolV, settleWindow.Minutes())
+		lastSettle.Lock()
+		lastSettle.w, lastSettle.at = w, s.at
+		lastSettle.Unlock()
 		return true
 	}
 	return false

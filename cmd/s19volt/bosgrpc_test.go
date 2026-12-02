@@ -30,7 +30,7 @@ func leafPaths(v interface{}, at string, out map[string]string) {
 	}
 }
 
-// TestGRPCMatchesREST: answers captured from the same miner (BOS+ 26.11, both APIs, 2026-11-27) — the gRPC
+// TestGRPCMatchesREST: answers captured from the same miner (BOS+ 26.11, both APIs) — the gRPC
 // answer converted by the backend has every leaf the REST gateway sends, with the same JSON type.
 func TestGRPCMatchesREST(t *testing.T) {
 	for _, c := range []struct{ name, rpc string }{

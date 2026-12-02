@@ -1,8 +1,10 @@
 // core.go — the miner core: HOW the miner runs at a power level, independent of any thermostat.
 //
 //   - burst-free power change: trim to 0 -> pause -> boards -> power target -> cool -> resume -> settle -> hashing gate
-//     -> trim ramp to the level's voltage (the sequence HA's script.s19_set_power_trim ran since 2026-11-22)
-//   - trim loop (20 s): hold the level's board voltage with the optocoupler trim (4th-connector GPIO)
+//     -> trim ramp to the level's drive
+//   - trim loop (20 s): holds the level's table drive (no voltage chasing); trim to stock when a board drops
+//     below 60 %, backs off below the current limit
+//   - trim watchdog (2 s): trim to 0 at once when Braiins leaves stage 4, retunes or restarts
 //   - fan rule (1 min): chip-temperature steps + jump to the power-matched level on a power raise
 //   - chip-temperature cap (1 min): lowers the effective level when chips run hot, raises it back when cool
 //
@@ -48,6 +50,19 @@ type levelEntry struct {
 // ---- wall-power model (no meter on the miner) ----
 // Fitted on a metered S19 (461 steady minutes, trimmed, 3 boards): mean error 8.6 W, 95 % within 24 W.
 // bosminer's own figure is wrong when trimmed: it models chip power at the voltage it requested (11.96 V).
+// defaultCapHotC: the chip-temperature cap's line when core.json sets none (cap_hot_c). The cap steps the level down
+// at this hottest-chip reading (or 1.5 °C below it while rising) and back up once the chips stay 2.5 °C below it.
+// Raised from 80 to 82.
+const defaultCapHotC = 82.0
+
+// capHot: the cap's line in force (core.json cap_hot_c, else the default).
+func capHot() float64 {
+	if ccfg.CapHotC > 0 {
+		return ccfg.CapHotC
+	}
+	return defaultCapHotC
+}
+
 const (
 	powOverhead = 74.7  // W: fans, control board, PSU losses
 	powGain     = 0.988 // per W of bosminer target at the reference voltage
@@ -55,23 +70,34 @@ const (
 	powRefV     = 11.82 // board voltage at stock
 )
 
-// estWall: estimated wall power for bosminer target t at board voltage v (v <= 0 = stock).
-func estWall(t int, v float64) float64 { return estWallF(t, v, 1) }
-
-// estWallF: same, with the target's clocks scaled by f (chip power ~ clock).
-func estWallF(t int, v, f float64) float64 {
-	if v <= 0 {
-		v = powRefV
+// boardShare: the share of a bosminer target that reaches the chips with nb of the 3 boards enabled. Braiins 25.01
+// spreads its power target as if all 3 boards ran: measured at a 359 W target, 3 boards drew 339 W at the wall,
+// 2 boards 240 W, 1 board 178 W (each board at the same ~80 MHz). nb <= 0 = all 3.
+func boardShare(nb int) float64 {
+	if nb <= 0 || nb >= 3 {
+		return 1
 	}
-	return powOverhead + powGain*float64(t)*f*math.Pow(v/powRefV, powExp)
+	return float64(nb) / 3
 }
 
-// targetFor: bosminer target that should give wall watts w at board voltage v (rounded to 5 W).
-func targetFor(w, v float64) int {
+// estWall: estimated wall power for bosminer target t at board voltage v (v <= 0 = stock) with nb boards enabled.
+func estWall(t int, v float64, nb int) float64 { return estWallF(t, v, 1, nb) }
+
+// estWallF: same, with the target's clocks scaled by f (chip power ~ clock).
+func estWallF(t int, v, f float64, nb int) float64 {
 	if v <= 0 {
 		v = powRefV
 	}
-	t := (w - powOverhead) / (powGain * math.Pow(v/powRefV, powExp))
+	return powOverhead + powGain*float64(t)*f*boardShare(nb)*math.Pow(v/powRefV, powExp)
+}
+
+// targetFor: bosminer target that should give wall watts w at board voltage v with nb boards enabled (rounded to
+// 5 W). With fewer boards the target is raised by 3/nb, so Braiins tunes those boards to clocks that reach w.
+func targetFor(w, v float64, nb int) int {
+	if v <= 0 {
+		v = powRefV
+	}
+	t := (w - powOverhead) / (powGain * boardShare(nb) * math.Pow(v/powRefV, powExp))
 	return int(math.Round(t/5) * 5)
 }
 
@@ -101,6 +127,7 @@ type coreConfig struct {
 	FanMin  int                   `json:"fan_min"`
 	FanMax  int                   `json:"fan_max"`
 	CapMax  int                   `json:"cap_max"`
+	CapHotC float64               `json:"cap_hot_c,omitempty"` // chip °C where the cap steps the level down (0 = 82)
 	Levels  map[string]levelEntry `json:"levels"`
 	TrimCap float64               `json:"trim_cap"`
 	MaxAmps float64               `json:"max_amps"` // never trim below watts / max_amps volts (APW12 ~250 A rating; default 200)
@@ -270,7 +297,7 @@ func read() reading {
 	r.mining = sum > 1
 	// The CONFIGURED target (what PUT /performance/power-target sets) comes from /performance/mode. The tuner state's
 	// current_target lags: it is null while Braiins tunes from scratch and keeps the OLD target while paused until the
-	// new tune starts (found on the first wizard runs 2026-11-25), so it is only a fallback.
+	// new tune starts (found on the first wizard runs), so it is only a fallback.
 	if raw, err = bos("GET", "/performance/mode", nil); err == nil {
 		r.target = parseModeTarget(raw)
 	}
@@ -394,7 +421,7 @@ func glideZero() {
 // (a stop during a 30-min Braiins wait kept the run going for over 10 min once). waitUp is the same without the
 // stop check, for the short waits a safe exit needs (bosminer back up after a restart).
 func waitFor(timeout, every time.Duration, cond func() bool) bool {
-	return waitLoop(timeout, every, cond, stopping)
+	return waitLoop(timeout, every, cond, func() bool { return stopping() || preemptFlag.Load() })
 }
 
 func waitUp(timeout, every time.Duration, cond func() bool) bool {
@@ -435,7 +462,7 @@ func changeLevel(w int) error {
 		t = w
 	}
 	// fans before resume: never below the current fan, the level's base fan or the power-matched fan; the base
-	// fan alone only once the level's voltage is reached (gap review 2026-11-25)
+	// fan alone only once the level's voltage is reached
 	set := -1
 	before := func() {
 		if ccfg.Fan != "live" {
@@ -521,8 +548,17 @@ func changeTo(w int, e levelEntry, beforeResume func()) (reached bool, err error
 		}
 	}()
 	waitFor(60*time.Second, 3*time.Second, func() bool { stMu.Lock(); defer stMu.Unlock(); return paused })
+	if preemptFlag.Load() {
+		return false, errPreempted
+	}
 
-	if r := read(); r.ok && r.enabled != e.B {
+	// the board set: read until the API answers (right after a pause a read can fail; previously a failed read
+	// skipped this step silently and a "2-board" level ran on 3 boards), switch if needed, then verify it took
+	var r reading
+	if !waitUp(time.Minute, 3*time.Second, func() bool { r = read(); return r.ok }) {
+		return false, fmt.Errorf("boards: hashboards not readable while paused")
+	}
+	if r.enabled != e.B {
 		setPhase("boards " + r.enabled + " -> " + e.B)
 		on, off := []string{}, []string{}
 		for _, b := range []string{"1", "2", "3"} {
@@ -542,6 +578,11 @@ func changeTo(w int, e levelEntry, beforeResume func()) (reached bool, err error
 			}
 		}
 		waitFor(20*time.Second, 20*time.Second, func() bool { return false }) // bosminer restarts (a setup stop ends it)
+		var got string
+		if !waitUp(2*time.Minute, 5*time.Second, func() bool { x := read(); got = x.enabled; return x.ok && x.enabled == e.B }) {
+			return false, fmt.Errorf("boards: asked for %s, Braiins reports %q enabled", e.B, got)
+		}
+		note("%d W: boards %s enabled (verified)", w, e.B)
 	}
 	setPhase("power target")
 	doneWait := waitingOnBraiins(w, "the power target to be accepted")
@@ -555,6 +596,9 @@ func changeTo(w int, e levelEntry, beforeResume func()) (reached bool, err error
 	}
 	setPhase("cool")
 	waitFor(3*time.Minute, 10*time.Second, func() bool { r := read(); return r.ok && r.chip <= 55 })
+	if preemptFlag.Load() {
+		return false, errPreempted
+	}
 	if beforeResume != nil {
 		beforeResume()
 	}
@@ -569,6 +613,9 @@ func changeTo(w int, e levelEntry, beforeResume func()) (reached bool, err error
 	// started, or (25.01) settled in stage 4 at this target (waitStage4). A fresh tune takes ~12 min, more at high
 	// power; a saved one loads straight into stage 4, then the settle window (8.5 min) passes.
 	if !waitStage4(w, changeStart, 30*time.Minute) {
+		if preemptFlag.Load() {
+			return false, errPreempted
+		}
 		if stopping() { // a setup run was stopped while Braiins tuned: leave now (the deferred resume runs)
 			return false, wizStopped{}
 		}
@@ -589,8 +636,12 @@ func changeTo(w int, e levelEntry, beforeResume func()) (reached bool, err error
 		note("at %d W", w)
 		return true, nil
 	}
-	if drv == nil || ccfg.Trim == "off" {
+	if drv == nil || ccfg.Trim != "live" { // shadow computes and logs, it never moves the trim
+		note("%d W: trim %s - the level's %.2f V (drive %.1f %%) is not applied", w, ccfg.Trim, e.V, e.D)
 		return false, nil
+	}
+	if preemptFlag.Load() {
+		return false, errPreempted
 	}
 	setPhase("trim ramp")
 	coreMu.Lock()
@@ -629,7 +680,9 @@ func powerWorker() {
 			setPhase("idle")
 			continue
 		}
-		if err := changeLevel(w); err != nil {
+		if err := changeLevel(w); errors.Is(err, errPreempted) {
+			note("change to %d W given up: a setup run takes the miner", w)
+		} else if err != nil {
 			note("change to %d W failed: %v", w, err)
 			go alert("power_change_failed", err.Error())
 		}
@@ -724,8 +777,8 @@ func trimLoop() {
 			}
 			continue
 		}
-		// No voltage chasing: the level's trim LEVEL (drive) from the table is held as it is (owner rule). A loop
-		// that chased the table voltage fought Braiins whenever it moved the PSU, and on 2026-11-26 it pushed the
+		// No voltage chasing: the level's trim LEVEL (drive) from the table is held as it is. A loop
+		// that chased the table voltage fought Braiins whenever it moved the PSU, and once it pushed the
 		// trim from 36.8 % to 50 % on boards that had stopped hashing (9.03 V read).
 	}
 }
@@ -774,9 +827,9 @@ func trimBack() {
 // trimWatch is the trim watchdog: while the trim is on (outside a setup run) and Braiins leaves stage 4 — a
 // retune ("profile failed, retuning"), any stage other than 4 (preheat, threshold voltage, per-chip tuning,
 // baseline), or a bosminer restart — the trim goes to 0 AT ONCE. A retune is then stopped: soft reset with the
-// level's known-good tune put back while bosminer is off (owner rule 2026-11-26), logged. The trim comes back
+// level's known-good tune put back while bosminer is off, logged. The trim comes back
 // at the next stage-4 round (trimBack). Braiins can only tune well at the voltage it believes it sets; with our trim on, its
-// bootstrap fails (2026-11-26: 12 failed bootstraps in the morning, 3 more in the evening) and it saves a
+// bootstrap fails (seen: 12 failed bootstraps in one morning, 3 more in the evening) and it saves a
 // degraded tune. A voltage jump up to stock is harmless; the 470 uF capacitor smooths it over ~2 s.
 func trimWatch() {
 	for {
@@ -849,7 +902,7 @@ func trimWatch() {
 }
 
 // fanRule is THE fan rule (one implementation): fanLoop runs it in production and, live, while the setup wizard
-// runs (owner decision 2026-11-25: chips run at production-like temperature during the tune, bounded by the
+// runs (chips run at production-like temperature during the tune, bounded by the
 // wizard's maximum fan). pct < 0 = unknown (re-read from the fan).
 type fanRule struct {
 	pct, lastW        int
@@ -865,7 +918,7 @@ type fanLim struct {
 	up, down, pwHold time.Duration
 }
 
-// fan rule timings: production (unchanged) and the setup wizard's faster set (owner 2026-11-25: the fan must
+// fan rule timings: production (unchanged) and the setup wizard's faster set (the fan must
 // settle within a level). Thresholds (74 / 73 rising / 70 °C) are the same for both.
 var (
 	fanTimesCore = fanLim{up: 2 * time.Minute, down: 3 * time.Minute, pwHold: 10 * time.Minute}
@@ -989,7 +1042,7 @@ func fanLoop() {
 		np := fanSt.step(r.mining, r.chip, r.target, lim, time.Now())
 		fanRulePct.Store(int32(np))
 		// the real fan is read back every tick: bosminer can move it behind the rule's back (a restart starts at its
-		// configured/minimum speed; a write during start-up is not confirmed) - 2026-11-25 it sat at 25 % while the
+		// configured/minimum speed; a write during start-up is not confirmed) - once it sat at 25 % while the
 		// rule believed 15 % for a whole level.
 		drift := false
 		if live && r.mining && np == p {
@@ -1058,9 +1111,9 @@ func capLoop() {
 			if t.Sub(capSt.off) >= 10*time.Minute {
 				nc = ccfg.CapMax
 			}
-		case (r.chip >= 80 || (r.chip >= 78.5 && len(rec) >= 2 && rec[len(rec)-1]-rec[len(rec)-2] >= 1)) && t.Sub(capSt.down) >= 7*time.Minute:
+		case (r.chip >= capHot() || (r.chip >= capHot()-1.5 && len(rec) >= 2 && rec[len(rec)-1]-rec[len(rec)-2] >= 1)) && t.Sub(capSt.down) >= 7*time.Minute:
 			nc = int(math.Max(float64(minL), math.Min(float64(c), float64(r.target))-100))
-		case len(rec) == 5 && maxf(rec) <= 77.5 && rec[4] <= rec[0] && maxf(rec)+2.32 <= 79 && c < ccfg.CapMax &&
+		case len(rec) == 5 && maxf(rec) <= capHot()-2.5 && rec[4] <= rec[0] && maxf(rec)+2.32 <= capHot()-1 && c < ccfg.CapMax &&
 			t.Sub(capSt.up) >= 15*time.Minute && t.Sub(capSt.down) >= 15*time.Minute:
 			nc = c + 100
 		}
@@ -1115,6 +1168,10 @@ func handleCore(w http.ResponseWriter, r *http.Request) {
 				note("mode %s = %s", k, v)
 			}
 		}
+		if v, ok := req["cap_hot_c"].(float64); ok && v >= 70 && v <= 90 {
+			ccfg.CapHotC = v
+			note("cap line = %.1f °C", v)
+		}
 		if s, _ := req["save"].(bool); s {
 			_ = saveCoreConfig("")
 		}
@@ -1122,7 +1179,7 @@ func handleCore(w http.ResponseWriter, r *http.Request) {
 	coreMu.Lock()
 	defer coreMu.Unlock()
 	jsonOut(w, map[string]interface{}{"mode": ccfg.Mode, "modes": map[string]string{"fan": ccfg.Fan, "cap": ccfg.Cap, "trim": ccfg.Trim, "power": ccfg.Power},
-		"requested": requested, "cap_w": capW, "effective": effective, "phase": phase,
+		"requested": requested, "cap_w": capW, "cap_hot_c": capHot(), "effective": effective, "phase": phase,
 		"phase_s": int(time.Since(phaseSince).Seconds()), "target_v": targetV, "fan_pct": fanSt.pct,
 		"levels": tableLevels(), "table": ccfg.Levels, "decisions": decisions})
 }
@@ -1193,8 +1250,8 @@ func setupCore(path string) {
 	go fanGuard()            // fans held at their speed through every bosminer stop/start (fanhold.go)
 	loadChips()
 	// Nothing counts as applied after a restart: the trim loop only runs after the core's own change, so a saved
-	// request goes through the normal apply (pause, cool, change, resume) and the trim comes back on. Before
-	// 2026-11-26 effective was bosminer's current target, so a request for the same target changed nothing and
+	// request goes through the normal apply (pause, cool, change, resume) and the trim comes back on. Previously
+	// effective was bosminer's current target, so a request for the same target changed nothing and
 	// the trim stayed off.
 	effective = 0
 	coreMu.Lock()

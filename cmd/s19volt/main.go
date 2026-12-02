@@ -3,13 +3,9 @@
 // fan rule, chip-temperature cap, calibration sweep and a web UI. A thermostat (e.g. Home Assistant) only picks levels.
 //
 //	GET /status            {"code": N, "volts": V, "events": [...]}   (reads the PSU setpoint, 0x03)
-//	GET /boost?code=N      one bosminer-exact set frame (0x83), N in 5..255; returns when the PSU echoed it.
-//	                       JSON has frame_sent_ms / done_ms so HA can time the relay click after it.
-//	GET /unboost           same as /boost?code=255 (bosminer's 11.96 V)
-//	GET /fan[?pct=N]       read / set bosminer's live manual fan target (via /etc/s19volt/s19regs), for HA's fan rules
 //	GET /volts             {"boards": {"1": V, ...}, "mean": V, "min": V} board stack voltage from bosminer's own
 //	                       metrics on 127.0.0.1:8081 (refreshes ~10 s), for HA's closed-loop optocoupler trim
-//	GET /  + /api/*      miner-side web UI (web.go): status, 24 h history, controls (2026-11-24)
+//	GET /  + /api/*      miner-side web UI (web.go): status, 24 h history, controls
 //	GET /state             {"last_set_age_s", "last_round_age_s", "last_round_target_w", "paused"} from bosminer's
 //	                       log, so HA can wait until a profile has settled before it boosts
 //
@@ -29,10 +25,8 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"os/exec"
 	"os/signal"
 	"regexp"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -110,29 +104,6 @@ func setCode(n int) map[string]interface{} {
 	return res
 }
 
-func handleBoost(w http.ResponseWriter, r *http.Request) {
-	if refuseDuringSetup(w) {
-		return
-	}
-	n, err := strconv.Atoi(r.URL.Query().Get("code"))
-	if r.URL.Path == "/unboost" {
-		n, err = 255, nil
-		lastMu.Lock()
-		lc := lastCode
-		lastMu.Unlock()
-		if lc == 255 && r.URL.Query().Get("force") == "" { // never boosted (or bosminer reset it): stay off the bus
-			jsonOut(w, map[string]interface{}{"ok": true, "code": 255, "skipped": "not boosted"})
-			return
-		}
-	}
-	if err != nil || n < 5 || n > 255 {
-		w.WriteHeader(400)
-		jsonOut(w, map[string]interface{}{"ok": false, "error": "code must be 5..255"})
-		return
-	}
-	jsonOut(w, setCode(n))
-}
-
 func handleStatus(w http.ResponseWriter, r *http.Request) {
 	if bus == nil {
 		jsonOut(w, map[string]interface{}{"error": "no PSU bus (-nobus)"})
@@ -178,35 +149,6 @@ func handleVolts(w http.ResponseWriter, r *http.Request) {
 }
 
 var fanRe = regexp.MustCompile(`fan target @0x[0-9a-f]+ = (\d+) %`)
-
-// GET /fan            -> {"pct": N, "raw": "..."}   live manual fan target from bosminer's memory (s19regs fanget)
-// GET /fan?pct=N      -> sets it (15..100) live, no restart; bosminer's own hot/dangerous overrides stay in charge
-func handleFan(w http.ResponseWriter, r *http.Request) {
-	args := []string{"fanget"}
-	if q := r.URL.Query().Get("pct"); q != "" {
-		if refuseDuringSetup(w) { // the setup owns the fans
-			return
-		}
-		n, err := strconv.Atoi(q)
-		if err != nil || n < 15 || n > 100 {
-			w.WriteHeader(400)
-			jsonOut(w, map[string]interface{}{"ok": false, "error": "pct must be 15..100"})
-			return
-		}
-		args = []string{"fanset", strconv.Itoa(n)}
-	}
-	out, err := exec.Command("/etc/s19volt/s19regs", args...).CombinedOutput()
-	res := map[string]interface{}{"raw": strings.TrimSpace(string(out))}
-	if m := fanRe.FindStringSubmatch(string(out)); m != nil {
-		n, _ := strconv.Atoi(m[1])
-		res["pct"] = n
-		res["ok"] = err == nil
-	} else {
-		res["ok"] = false
-		w.WriteHeader(503)
-	}
-	jsonOut(w, res)
-}
 
 // alert posts a health event to HA's alert webhook (HA turns it into a push).
 func alert(kind, detail string) {
@@ -412,12 +354,9 @@ func main() {
 		go poolWatch()
 	}
 	http.HandleFunc("/status", handleStatus)
-	http.HandleFunc("/boost", handleBoost)
-	http.HandleFunc("/unboost", handleBoost)
 	http.HandleFunc("/state", handleState)
 	http.HandleFunc("/volts", handleVolts)
-	http.HandleFunc("/fan", handleFan)
-	setupWeb(*webCfg) // GET / = web UI, /api/* (2026-11-24)
+	setupWeb(*webCfg) // GET / = web UI, /api/*
 	setupTrimDriver() // 4th-connector GPIO PWM; before the core uses it
 	go func() {       // on stop/kill: V2 pin back LOW (stock voltage) before exiting
 		sig := make(chan os.Signal, 1)
@@ -429,7 +368,7 @@ func main() {
 		}
 		os.Exit(0)
 	}()
-	setupCore(*coreCfg) // power changes, trim loop, fan rule, chip-temperature cap (2026-11-24)
+	setupCore(*coreCfg) // power changes, trim loop, fan rule, chip-temperature cap
 	log.Printf("s19volt on :%d, webhook %s", *port, *webhook)
 	log.Fatal(http.ListenAndServe(fmt.Sprintf(":%d", *port), nil))
 }

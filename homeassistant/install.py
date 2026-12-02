@@ -167,7 +167,7 @@ def alerts(s):
              f"and states('sensor.{p}_hashrate') | float(0) < 1 and {age.format(e=f'sensor.{p}_hashrate')} > 600 "
              f"and not is_state('switch.{p}_active', 'off') and state_attr('{heater}', 'paused') != true",
              f"miner not hashing for 10+ min while heat is wanted and its plug reports ON (unplugged? breaker? PSU?) - room {{{{ states('{s['room_sensor']}') }}}} °C"),
-        rule("hot", chips + " | max >= 85", "chip temp {{ " + chips + " | max }} °C (normal max ~78; cutoff 110)"),
+        rule("hot", chips + " | max >= 85", "chip temp {{ " + chips + " | max }} °C (s19volt's cap steps down at 82 by default; Braiins hot_temp 85)"),
         rule("low_hashrate", f"{steady} and states('sensor.{p}_hashrate') | float(0) < states('number.{p}_power_limit') | float(1400) / 45",
              f"hashrate {{{{ states('sensor.{p}_hashrate') }}}} TH/s at {{{{ states('number.{p}_power_limit') }}}} W (alert below target/45)"),
         rule("board_lagging", f"{steady} and {rates} | length >= 2 and ({rates} | min) < ({rates} | sort)[1] * 0.6",
@@ -175,7 +175,7 @@ def alerts(s):
         rule("temp_sensors", f"not {planned} and {age.format(e=f'switch.{p}_active')} > 300 and {sensors_missing}",
              "board temperature sensor(s) not reporting"),
     ]
-    webhook = {  # s19volt posts boot / log signatures / pool events to webhook "s19_alert" (core.json alert_webhook)
+    webhook = {  # s19volt posts boot / log signatures / pool events to webhook "s19_alert" (its -alert flag; install.sh asks for the URL)
         "id": "s19_alert_from_miner", "alias": "S19 alert: from the miner (s19volt)", "mode": "queued",
         "description": ("s19volt posts boot / log signatures / no_pool / wallet events here. A boot with uptime < 15 min that "
                         "isn't a planned plug switch = reboot alert; an s19volt service restart (long uptime) is only logged."),

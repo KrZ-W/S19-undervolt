@@ -39,7 +39,7 @@ func TestAnswerStep(t *testing.T) {
 	if i := answerStep(steps); i != 2 {
 		t.Fatalf("answerStep = %d, want 2", i)
 	}
-	// best J/TH wins, not the most drive (run 7, 600 W)
+	// best J/TH wins, not the most drive (600 W)
 	run7 := []wizStep{
 		{V: 9.56, Drive: 62.8, THs: 25.0, JTH: 22.73, Pass: false},
 		{V: 9.81, Drive: 61.5, THs: 26.53, JTH: 23.04, Pass: true},
@@ -139,7 +139,7 @@ func TestPace(t *testing.T) {
 	}
 }
 
-// exact lines from the miner's log (Braiins OS+ 26.11 nightly, 2026-11-25)
+// exact lines from the miner's log (Braiins OS+ 26.11 nightly)
 const (
 	lnRound   = "2026-11-25T10:00:00.000000Z INFO bosminer_plus_tuner::tune: Tune/all: S4 it3: target 2000.00 W, measured n/a, estimated 1935.62 W, 12.021 V | hb1 539.0 MHz mcr 100.0% | ..."
 	lnTuned   = "2026-11-25T10:00:00.000000Z INFO bosminer_plus_tuner::tune::stages::stage4: Tune/all: Stage 4: Profile tuned at inlet 36.5°C / outlet 59.5°C, current inlet 34.5°C / outlet 58.5°C"

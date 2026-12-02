@@ -171,7 +171,7 @@ func collectStatus() map[string]interface{} {
 			}
 			if t > 0 {
 				set("power_target", t)
-				set("est_wall_w", math.Round(estWall(t, r.volts))) // fitted model, see core.go
+				set("est_wall_w", math.Round(estWall(t, r.volts, len(r.enabled)))) // fitted model, see core.go
 			}
 		}
 	}()

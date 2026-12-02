@@ -11,7 +11,7 @@ package main
 //    a step earlier; the first and last blocks — the 0 % plateau and the floor — keep their inner edge instead), then a monotone piecewise-cubic (PCHIP, Fritsch-Carlson) through the
 //    knots, flat outside them. PCHIP keeps the measured shape (the sharp knee into the floor) where a fitted
 //    logistic / Richards curve leaves 0.05-0.07 V systematic misfit in the knee and around 50-60 %; on the first
-//    real sweep (2026-11-25) PCHIP gave the smallest residuals and the best step prediction.
+//    real sweep PCHIP gave the smallest residuals and the best step prediction.
 // δ  a constant drive offset between the sweep and the held steps (the sweep's read lag, the PSU's slow settle);
 // k  the drive shift per watt of load (the PSU's output line moves with load: a higher bosminer target needs a
 //    little LESS drive for the same voltage).
@@ -62,7 +62,7 @@ func fitShape(pts []calPoint) (shapeFit, bool) {
 	if len(xs) < 2 {
 		return shapeFit{}, false
 	}
-	// Smoothing: a sliding quadratic least-squares fit over smoothHalf points each side (owner 2026-11-26: single
+	// Smoothing: a sliding quadratic least-squares fit over smoothHalf points each side (single
 	// stale or noisy readings left one-step stalls in the curve — 9.70 -> 9.68 V and 8.963 -> 8.961 V on a 2 %
 	// sweep — that the old 3-point median kept). On that sweep it gives even steps (~-0.2 V per 2 %), keeps the
 	// knee into the floor, residual sd 0.027 V. The monotone pass below then removes any wiggle left.

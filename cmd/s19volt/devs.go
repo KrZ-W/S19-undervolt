@@ -6,7 +6,7 @@ package main
 // average over the window, not a mean of 1-min readings. One helper (exactRates) for the stock baseline, every hold
 // and the latch windows. Port 4028 unavailable -> the board rates (API last_1m mean) as before, logged once.
 //
-// The work counter is "Diff1 Work" (one count = 2^40 hashes), not "Total MH": measured 2026-11-26 on bosminer 26.11,
+// The work counter is "Diff1 Work" (one count = 2^40 hashes), not "Total MH": measured on bosminer 26.11,
 // Total MH advances in lumps of ~25 s of a board's work (30-s deltas of 0 / 20 / 38 / 57 TH/s on a 24 TH/s board),
 // so a 5-min window holds only ~12 lumps per board: +-30 % per board, +-10-15 % on the total (it read a 1600 W hold
 // at 71 TH/s against a real 63). Diff1 Work advances ~1300 counts/min/board, evenly: ~+-1 % per board over 5 min.

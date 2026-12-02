@@ -10,7 +10,7 @@ import (
 )
 
 // TestUIScriptsParse: every inline <script> in the embedded pages and every ui/*.js must parse. A single bad quote
-// in a help string broke the whole setup monitor once (2026-11-25). Skipped when node is not installed.
+// in a help string broke the whole setup monitor once. Skipped when node is not installed.
 func TestUIScriptsParse(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

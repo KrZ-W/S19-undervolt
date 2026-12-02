@@ -212,9 +212,9 @@ func dig(x interface{}, keys ...string) interface{} {
 // Braiins re-checks a finished tune about every 30 min (stage 4): each board's mcr over ~8 min against the
 // hashrate stored in the tune ("measured_hashrate", measured by Braiins at stock voltage). A board ~3-4 points
 // below it counts a strike; after 5 strikes Braiins declares the profile failed and retunes from scratch — with
-// our trim still on, so its bootstrap fails and it saves a degraded tune (2026-11-26, the 2000 W level). The
+// our trim still on, so its bootstrap fails and it saves a degraded tune (seen at the 2000 W level). The
 // trim costs a few % of hashrate by design, so every tune's stored hashrate is set to storedHashrateFactor of what
-// Braiins measured (owner rule, proven 2026-11-22 at 1900 W: no retune under trim). Which tunes are done is kept
+// Braiins measured (proven at 1900 W: no retune under trim). Which tunes are done is kept
 // as the stored total we wrote: Braiins re-stamps created_on on a mere reload (same numbers), so the timestamp
 // cannot tell; a different stored total means Braiins measured afresh (retune) -> lowered again. Only with
 // bosminer STOPPED.
@@ -312,7 +312,7 @@ func lowerStoredHashrate() ([]string, error) {
 //
 // goodTunesFile keeps a copy of every finished (stage-4) tune as it was when the levels were tuned and lowered
 // to 90 %. When Braiins retunes a level under the trim, the watchdog stops bosminer, puts that level's copy back
-// and restarts it (owner rule 2026-11-26: "stop it, restore the profile, restart bosminer, log it").
+// and restarts it (rule: "stop it, restore the profile, restart bosminer, log it").
 
 var goodTunesFile = "/etc/s19volt/tunes-good.json"
 

@@ -1,6 +1,6 @@
 package main
 
-// droop.go — the preparation's "droop" stage (owner 2026-11-25): the PSU's output line moves with load, so the same
+// droop.go — the preparation's "droop" stage: the PSU's output line moves with load, so the same
 // trim drive gives a different board voltage at a low and a high level (two tuned levels on the first real run:
 // 61.5 % -> 9.81 V at 745 W target, 59.9 % -> 9.81 V at 970 W). The sweep runs at one load only, so the drive
 // model's load term k (drivemodel.go) had nothing to stand on until a level was measured. This stage measures it
@@ -48,7 +48,7 @@ func droopClock(w float64, fixT int, volt, lo, hi float64) (mhz float64, load in
 		hi = droopMHzHi
 	}
 	lo, hi = math.Max(lo, droopMHzLo), math.Min(hi, droopMHzHi)
-	full := estWall(fixT, volt) - powOverhead // chip watts at the test clock
+	full := estWall(fixT, volt, 3) - powOverhead // chip watts at the test clock
 	mhz = fixedMHz
 	if full > 0 {
 		mhz = fixedMHz * (w - powOverhead) / full

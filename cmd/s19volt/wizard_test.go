@@ -14,10 +14,10 @@ func TestPowerModel(t *testing.T) {
 		t    int
 		v, w float64
 	}{{500, 9.60, 420}, {800, 9.72, 640}, {1000, 10.10, 834}, {1300, 10.61, 1142}, {2000, 11.54, 1969}} {
-		if e := estWall(c.t, c.v); math.Abs(e-c.w) > 25 {
+		if e := estWall(c.t, c.v, 3); math.Abs(e-c.w) > 25 {
 			t.Errorf("estWall(%d, %.2f) = %.0f, metered %.0f", c.t, c.v, e, c.w)
 		}
-		if back := targetFor(estWall(c.t, c.v), c.v); abs(back-c.t) > 5 {
+		if back := targetFor(estWall(c.t, c.v, 3), c.v, 3); abs(back-c.t) > 5 {
 			t.Errorf("targetFor inverse: %d -> %d", c.t, back)
 		}
 	}
@@ -414,5 +414,77 @@ func TestCaughtUp(t *testing.T) {
 func TestFanDrifted(t *testing.T) {
 	if !fanDrifted(25, 15) || fanDrifted(16, 15) || fanDrifted(13, 15) || !fanDrifted(12, 15) {
 		t.Fatal("fanDrifted")
+	}
+}
+
+// Per-chip ranking: the board with fewest chips below 85 % of their own stock work ranks first; boards whose totals
+// tie (a real case) are separated by their chips.
+func TestRankBoardsChips(t *testing.T) {
+	stock := map[string][]float64{"1": {100, 100, 100, 100}, "2": {100, 100, 100, 100}, "3": {100, 100, 100, 100}}
+	snaps := []chipSnap{
+		{Label: "stock", Chips: stock},
+		{Label: "9.70 V", Chips: map[string][]float64{"1": {99, 98, 100, 97}, "2": {60, 70, 100, 99}, "3": {80, 100, 99, 98}}},
+		{Label: "9.60 V", Chips: map[string][]float64{"1": {95, 84, 100, 97}, "2": {50, 60, 80, 99}, "3": {70, 100, 99, -1}}},
+	}
+	if r := rankBoardsChips(snaps); len(r) != 3 || r[0] != "1" || r[1] != "3" || r[2] != "2" {
+		t.Fatalf("ranking %v, want [1 3 2]", r)
+	}
+	if rankBoardsChips(snaps[:1]) != nil || rankBoardsChips(snaps[1:]) != nil {
+		t.Fatal("no trimmed hold or no stock: want nil (fall back to board rates)")
+	}
+}
+
+// Fewer boards: Braiins spreads the target over 3 boards, so the model scales the chip power by boards/3, and the
+// target asked for a fewer-board level is raised by 3/boards. Metered at a 359 W target: 3 boards 339 W
+// (9.84 V), 2 boards 240 W (9.76 V), 1 board 178 W (stock).
+func TestPowerModelBoards(t *testing.T) {
+	for _, c := range []struct {
+		nb   int
+		v, w float64
+	}{{3, 9.84, 339}, {2, 9.76, 240}, {1, 0, 178}} {
+		if e := estWall(359, c.v, c.nb); math.Abs(e-c.w) > 25 {
+			t.Errorf("%d boards: est %.0f W, metered %.0f", c.nb, e, c.w)
+		}
+	}
+	t3, t2, t1 := targetFor(300, 9.7, 3), targetFor(300, 9.7, 2), targetFor(300, 9.7, 1)
+	if t2 < t3*14/10 || t1 < t3*28/10 {
+		t.Errorf("targets 3/2/1 boards = %d/%d/%d, want ~x1.5 and ~x3", t3, t2, t1)
+	}
+	if e := estWall(t2, 9.7, 2); math.Abs(e-300) > 5 {
+		t.Errorf("2-board target %d gives %.0f W, want 300", t2, e)
+	}
+}
+
+// predictV on a real run's finished levels: the 500 W 2-board level (stock ~11.2 TH/s per board) is
+// predicted near its 9.76 V answer, not from the 115 MHz 2-board level's 9.42 V.
+func TestPredictV(t *testing.T) {
+	done := func(w int, b string, v, ths float64) wizLevel {
+		return wizLevel{Watts: w, Boards: b, Status: "done", V: v, THs: ths}
+	}
+	lv := []wizLevel{done(300, "123", 9.84, 9.96), done(300, "12", 9.42, 10.17), done(300, "1", 9.70, 11.64),
+		done(500, "123", 9.59, 20.57), done(700, "123", 9.79, 31.24), done(900, "123", 10.10, 39.45),
+		done(1100, "123", 10.45, 46.92), done(1300, "123", 10.70, 53.61), done(1700, "123", 11.34, 66.97)}
+	if v, ok := predictV(lv, 11.2); !ok || v < 9.70 || v > 10.0 {
+		t.Fatalf("500 W on 2 boards: predicted %.2f %v, want ~9.8 (answer 9.76)", v, ok)
+	}
+	if v, ok := predictV(lv, 25); !ok || v < 11.3 || v > 12.0 {
+		t.Fatalf("2100 W on 3 boards: predicted %.2f %v, want above 1700 W's 11.34", v, ok)
+	}
+	if _, ok := predictV(lv[:2], 10); ok {
+		t.Fatal("two levels are too few to predict from")
+	}
+}
+
+// Slow boards hold longer: 300 W on 3 boards (~3.3 TH/s each) about twice as long, 2 boards at ~5 TH/s ~1.3x, 500 W and up 1x.
+func TestHoldX(t *testing.T) {
+	for _, c := range []struct {
+		th     float64
+		boards string
+		lo, hi float64
+	}{{9.9, "123", 1.95, 2}, {10.2, "12", 1.25, 1.30}, {20.6, "123", 1, 1}, {11.6, "1", 1, 1}, {0, "123", 1, 1}} {
+		r := &levelRun{l: &wizLevel{Boards: c.boards}, baseTH: c.th}
+		if x := r.holdX(); x < c.lo || x > c.hi {
+			t.Errorf("%.1f TH/s on %s: holdX %.2f, want %.2f..%.2f", c.th, c.boards, x, c.lo, c.hi)
+		}
 	}
 }

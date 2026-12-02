@@ -3,7 +3,7 @@
 #   ./install.sh <miner-ip>
 # Runs from any Linux/macOS PC on the same network (needs ssh + scp). Asks for the miner's root
 # password once. Changes nothing in Braiins itself: everything lives in /etc/s19volt + one boot script.
-# Safe defaults: power changes and trim are OFF until you calibrate (see docs/PSU-MOD.md).
+# Safe defaults: power changes and trim are OFF until you run the setup wizard (docs/WIZARD.md).
 set -e
 M=${1:?usage: ./install.sh <miner-ip>}
 here=$(cd "$(dirname "$0")" && pwd)
@@ -29,7 +29,7 @@ bm=$($SSH 'md5sum /rom/usr/bin/bosminer 2>/dev/null | cut -d" " -f1')
 echo "   Braiins OS: ${ver:-not found}   bosminer: ${bm:-not found}"
 if [ "$ver" != "$WANT_VER" ] || [ "$bm" != "$WANT_BOSMINER" ]; then
   echo "   Unsupported firmware. s19volt supports exactly Braiins OS+ $WANT_VER (stable SD image,"
-  echo "   see docs/INSTALL.md) with its stock bosminer - stopping, nothing changed."
+  echo "   see docs/INSTALL.md#firmware) with its stock bosminer - stopping, nothing changed."
   exit 1
 fi
 $SSH 'pidof bosminer >/dev/null' || { echo "   bosminer is not running - stopping"; exit 1; }
@@ -60,7 +60,7 @@ $SSH 'chmod 755 /etc/s19volt/s19volt /etc/s19volt/s19regs /etc/s19volt/ch3test'
 
 echo "== trim hardware"
 if $SSH '/etc/s19volt/ch3test detect' 2>/dev/null; then
-  echo "   4th-connector drive available (wire the optocoupler to it: docs/PSU-MOD.md)."
+  echo "   4th-connector drive available (wire the optocoupler to it: docs/HARDWARE.md)."
 else
   echo "   this control board is not the tested layout: s19volt will run WITHOUT trim (stock voltage)."
 fi
@@ -149,7 +149,7 @@ rm -f /tmp/s19volt-web.$$ /tmp/s19volt-core.$$
 $SSH 'chmod 600 /etc/s19volt/web.json /etc/s19volt/core.json'
 
 args=""
-[ -n "$hook" ] && args="$args -webhook $hook -alert $hook"
+[ -n "$hook" ] && args="$args -alert $hook"
 [ -n "$wallet" ] && args="$args -wallet $wallet"
 $SSHIN "cat > /etc/init.d/s19volt" <<I
 #!/bin/sh /etc/rc.common
@@ -179,9 +179,10 @@ fi
 cat <<D
 
 Done. Web UI: http://$M:8090/
-Power changes and the trim loop are OFF until you calibrate
-(floor check + efficiency search: docs/PSU-MOD.md). Fan rule and temperature cap run in
-shadow mode (they log what they would do).
+Power changes and the trim loop are OFF. Next: run the setup wizard at
+http://$M:8090/setup.html (docs/WIZARD.md), then turn them on (docs/OPERATION.md).
+The fan rule is live with live fan control (else shadow); the temperature cap runs in
+shadow mode (it logs what it would do).
 Supported firmware: Braiins OS+ $WANT_VER only. Do not upgrade Braiins: s19volt and the
 per-chip patch are made for this exact build.
 D

@@ -1,5 +1,5 @@
 // Package apw12: bit-banged I2C to the Bitmain APW12 PSU on the S19 control board, copied from bosminer's own
-// traffic (decoded 2026-11-21). Shared by cmd/psugpio (CLI) and cmd/s19volt (service).
+// traffic. Shared by cmd/psugpio (CLI) and cmd/s19volt (service).
 package apw12
 
 // Bit-banged I2C to the APW12 PSU on the AXI GPIO block bosminer uses (phys 0x41220000; DATA 0x00, TRI 0x04;
@@ -156,7 +156,7 @@ func CheckReply(r []byte, cmd byte) error {
 	return nil
 }
 
-// ---- bosminer-exact protocol (decoded from its own traffic, psu-wave-2026-11-21.txt) ----
+// ---- bosminer-exact protocol (decoded from its own traffic) ----
 // SCL period ~3.06 ms (half ~1.53 ms). Each frame byte: START, 0x20 (0x10 W), 0x11, byte, STOP (~84 ms).
 // 6.6 ms between transactions. ~357 ms after the frame, each reply byte: START, 0x21 (0x10 R), byte, NACK, STOP.
 const (

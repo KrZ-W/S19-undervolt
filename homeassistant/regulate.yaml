@@ -50,6 +50,13 @@ actions:
       paused: "{{ state_attr('${heater}', 'paused') == true }}"
       changing: "{{ up and state_attr('${heater}', 'phase') != 'idle' }}"
       running: "{{ up and plug == 'on' and state_attr('${heater}', 'mining') == true and not paused }}"
+  # s19volt busy (a level change or a setup run): nothing now, not even Off mode (a plug cut would kill a setup run);
+  # the 'done' trigger runs this again when it is idle
+  - if:
+      - condition: template
+        value_template: "{{ changing }}"
+    then:
+      - stop: s19volt is busy (level change or setup run); the 'done' trigger runs this again
   # Off mode: pause through s19volt, then cut the plug after 5 min of fans
   - if:
       - condition: state
@@ -87,11 +94,6 @@ actions:
         value_template: "{{ room is none }}"
     then:
       - stop: no room reading
-  - if:
-      - condition: template
-        value_template: "{{ changing }}"
-    then:
-      - stop: s19volt is changing level (the 'done' trigger runs this again)
   - variables:
       err: "{{ target - room }}"
       tout: "${outdoor_expr}"

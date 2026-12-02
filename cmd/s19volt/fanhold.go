@@ -12,15 +12,15 @@ import (
 )
 
 // Fan hold during a soft reset. bosminer pauses the fans (0 %) while paused and writes 100 % to the fan PWM register
-// when it exits, so the fans ran at full speed for the whole 20 s off time of every soft reset (register log,
-// 2026-11-25 18:49). While bosminer is down nothing else drives the fans; s19volt writes the register back to the
+// when it exits, so the fans ran at full speed for the whole 20 s off time of every soft reset (register log).
+// While bosminer is down nothing else drives the fans; s19volt writes the register back to the
 // pre-reset value until bosminer runs again. The boards have no power during that time, so there is nothing to cool.
 
 const (
 	fanPWMBase = 0x42800000 // control-board fan controller (same block s19regs reads "PWM now" from)
 	fanPWMOff  = 0x10       // fan PWM channel 1, in percent
 	fanPWMOff2 = 0x14       // channel 2: C52 boards drive the fans on two PWMs (bosminer: "C52 (2 PWM's)")
-	// board-control block, register 1: the fan controller layout bosminer selects. Found 2026-11-26 by
+	// board-control block, register 1: the fan controller layout bosminer selects. Found by
 	// read-only sampling at 20 Hz across a bosminer start: 0x34 normally (C52, 2 PWMs), 0x31 for the ~2 s of
 	// bosminer's "switching board controller to: C49 (1 PWM's)" test, then 0x34 again. In the C49 layout fans 3-4
 	// get no PWM (tach -> 0) and surge to ~3,400 rpm when it switches back: the audible burst at every restart.
