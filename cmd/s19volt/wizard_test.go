@@ -488,3 +488,16 @@ func TestHoldX(t *testing.T) {
 		}
 	}
 }
+
+// The 2026-12-02 1600 W misread (board 1 at 51.6 TH/s, 11.4 J/TH) is caught; a normal baseline passes.
+func TestBaseInsane(t *testing.T) {
+	if why := baseInsane(map[string]float64{"1": 51.6, "2": 21.5, "3": 22.0}, 95.1, 1085); why == "" {
+		t.Fatal("misread baseline passed")
+	}
+	if why := baseInsane(map[string]float64{"1": 22.4, "2": 21.5, "3": 22.0}, 65.9, 1700); why != "" {
+		t.Fatalf("normal baseline refused: %s", why)
+	}
+	if why := baseInsane(map[string]float64{"1": 11.6}, 11.6, 392); why != "" {
+		t.Fatalf("1-board baseline refused: %s", why)
+	}
+}

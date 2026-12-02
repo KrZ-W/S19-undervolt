@@ -20,9 +20,33 @@ stock voltage for the same heat.
 
 ## Results
 
-**Earlier measurement, on a previous firmware** (Braiins OS+ 26.11 nightly, before the move to 25.01), at the wall,
-with the first version of the mod (V1, optocoupler driven by an ESP32; the current V2 reaches the same voltages).
-Each level at its best stable voltage, checked for latched chips. A table measured on 25.01 will follow.
+**Braiins OS+ 25.01, current mod (V2), one setup-wizard run** (December 2026). Each level is the voltage with the
+best estimated efficiency that passed the latch check. Wall watts and J/TH are **estimates** from the power model
+(fitted on a metered S19, mean error ~9 W on 3 boards); TH/s and voltages are measured.
+
+| Level | Boards | Board V | Est. wall | J/TH | Stock J/TH |
+|---|---|---|---|---|---|
+| 300 W | 1 | 9.70 | 301 W | 25.9 | 32.0 |
+| 400 W | 2 | 9.61 | 399 W | 24.7 | 32.2 |
+| 500 W | 2 | 9.76 | 510 W | 24.0 | 30.3 |
+| 600 W | 3 | 9.65 | 596 W | **22.5** | 30.3 |
+| 700 W | 3 | 9.79 | 695 W | **22.3** | — |
+| 800 W | 3 | 9.98 | 793 W | **22.2** | — |
+| 900 W | 3 | 10.10 | 884 W | **22.4** | — |
+| 1000 W | 3 | 10.39 | 1003 W | 22.8 | — |
+| 1200 W | 3 | 10.70 | 1201 W | 23.5 | — |
+| 1400 W | 3 | 10.91 | 1385 W | 24.5 | — |
+| 1600 W | 3 | 11.25 | 1605 W | 24.8 | 26.8 |
+| 1800 W | 3 | 11.59 | 1805 W | 25.8 | 26.4 |
+| 1900–2200 W | 3 | stock | 1969–2249 W | 26.4–27.7 | same |
+
+Levels exist every 100 W from 300 to 2200 W; the odd hundreds sit between their neighbours. Below ~600 W fewer boards
+win: one or two boards at a higher clock beat three boards at Braiins' minimum clock. From 1900 W up, no trimmed
+voltage beat stock by 1 %, so those levels run at stock voltage.
+
+**Earlier measurement, on a previous firmware** (Braiins OS+ 26.11 nightly), at the wall, with the first version of
+the mod (V1, optocoupler driven by an ESP32) and hand-made uniform-clock tunes. Each level at its best stable voltage,
+checked for latched chips.
 
 | Setup | Wall | TH/s | J/TH | Board V |
 |---|---|---|---|---|
@@ -35,8 +59,6 @@ Each level at its best stable voltage, checked for latched chips. A table measur
 | 3 boards, 2000 W level | 2038 W | 75.2 | 27.1 | 11.54 |
 | *stock reference, 3 boards, 600 W level* | *690 W* | *20.9* | *33.0* | *11.82* |
 
-Below ~560 W at the wall, 2 boards (or 1) beat 3 boards at the same heat; the software switches boards for those
-levels.
 
 ## What you need
 

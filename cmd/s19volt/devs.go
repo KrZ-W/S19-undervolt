@@ -211,9 +211,11 @@ func exactRates(a, b devsSnap, fb map[string]float64, fbTot float64) (map[string
 			d = (mb[bd].d1 - ma[bd].d1) * diff1Hashes / 1e6
 		}
 		th := d / dt / 1e6
-		if fb[bd] > 1 && (th < 0.75*fb[bd] || th > 1.33*fb[bd]) { // a wrong board mapping or unit, not a real gap
-			devsNote("a board's counter rate is more than 25 % off its board rate (board mapping or unit?)")
-			return fb, fbTot, "boards", nil
+		if fb[bd] > 1 && (th < 0.75*fb[bd] || th > 1.33*fb[bd]) {
+			// The counters win a disagreement: they count the work done in the window. The board rate (Braiins' 1-min
+			// figure) is the one that has been wrong - 2.3x high on every board at 1600 W on 2026-12-02, while the
+			// counters and the per-chip work were right. Both figures are logged so a disagreement stays visible.
+			note("wizard: board %s: counter rate %.2f TH/s, Braiins board rate %.2f TH/s (more than 25 %% apart) - using the counter", bd, th, fb[bd])
 		}
 		out[bd] = math.Round(th*1000) / 1000
 		tot += th

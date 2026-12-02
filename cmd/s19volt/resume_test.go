@@ -68,10 +68,12 @@ func TestPrepReusable(t *testing.T) {
 	if ok, why := prepReusable(s, other); ok || !strings.Contains(why, "miner changed") {
 		t.Fatalf("firmware change must rerun preparation: %v %s", ok, why)
 	}
-	other = testMiner
-	other.Boards = 2
-	if ok, _ := prepReusable(s, other); ok {
-		t.Fatal("board count change must rerun preparation")
+	for _, n := range []int{2, 4} { // the board count moves with fewer-board levels: never a changed miner
+		other = testMiner
+		other.Boards = n
+		if ok, why := prepReusable(s, other); !ok {
+			t.Fatalf("board count %d must not rerun preparation: %s", n, why)
+		}
 	}
 	other = testMiner
 	other.MinW = 900 // information only

@@ -132,7 +132,7 @@ func TestResumePlanDroop(t *testing.T) {
 		t.Errorf("redo: %s", p)
 	}
 	other := testMiner
-	other.Boards = 2
+	other.Firmware = "other"
 	if p, _ := resumePlan(s, other, false); p != "full" {
 		t.Errorf("changed miner: %s", p)
 	}

@@ -74,9 +74,9 @@ func TestExactRatesFallback(t *testing.T) {
 	if parseDevs([]byte(`{"STATUS":[{"STATUS":"E"}]}`), t0).ok || parseDevs([]byte(`{"DEVS":[{"ASC":0}]}`), t0).ok {
 		t.Fatal("reply without Total MH must not parse")
 	}
-	// a rate far off the board rate (wrong mapping / unit) is not trusted
-	if _, _, src, _ := exactRates(a, b, map[string]float64{"1": 15, "2": 30}, 45); src != "boards" {
-		t.Fatalf("implausible: %s", src)
+	// a board rate far off the counter rate: the counters win (the board rate is the one that has been wrong)
+	if rates, _, src, _ := exactRates(a, b, map[string]float64{"1": 15, "2": 30}, 45); src != "devs" || rates["1"] < 29 || rates["1"] > 31 {
+		t.Fatalf("disagreement: %s %v", src, rates)
 	}
 }
 

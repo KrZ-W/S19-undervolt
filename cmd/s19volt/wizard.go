@@ -1770,6 +1770,35 @@ func predictV(levels []wizLevel, perBoard float64) (float64, bool) {
 // load: the drive-point key of this level (bosminer target x the clock factor in force).
 func (r *levelRun) load() int { return int(math.Round(float64(r.t0) * r.scale)) }
 
+// baseInsane: why a stock baseline cannot be right ("" = fine). The boards run the same clock, so each board's rate
+// sits near the others (a board at 2.4x the others' median was a misread counter, 2026-12-02 at 1600 W); and an S19
+// does not beat ~18 J/TH at stock (the misread gave 11.4).
+func baseInsane(base map[string]float64, th0, estW float64) string {
+	if th0 <= 0 {
+		return "no hashrate"
+	}
+	if j := estW / th0; j < 18 {
+		return fmt.Sprintf("%.1f J/TH at stock", j)
+	}
+	if len(base) >= 2 {
+		var v []float64
+		for _, x := range base {
+			v = append(v, x)
+		}
+		sort.Float64s(v)
+		med := v[len(v)/2]
+		if len(v)%2 == 0 {
+			med = (v[len(v)/2-1] + v[len(v)/2]) / 2
+		}
+		for b, x := range base {
+			if med > 0 && (x > 1.5*med || x < 0.5*med) {
+				return fmt.Sprintf("board %s at %.1f TH/s against a median of %.1f", b, x, med)
+			}
+		}
+	}
+	return ""
+}
+
 // holdRefTHs: per-board stock TH/s at which a step holds its normal length; slower boards hold longer (holdX).
 const holdRefTHs = 6.5
 
@@ -2465,6 +2494,16 @@ func searchLevel(lv wizLevel, in wizInputs, curves []wizCurve, upd func(func(*wi
 	if err != nil {
 		return l, err
 	}
+	// a misread baseline poisons the whole level (every step is judged against it): measure it again once
+	if why := baseInsane(base, th0, estWall(t0, vs, len(lv.Boards))); why != "" {
+		wizEvent("note", "%d W: stock baseline looks wrong (%s) - measuring it again", lv.Watts, why)
+		if base, th0, chip0, vs, err = r.baseline(time.Now()); err != nil {
+			return l, err
+		}
+		if why := baseInsane(base, th0, estWall(t0, vs, len(lv.Boards))); why != "" {
+			return l, fmt.Errorf("stock baseline wrong twice (%s)", why)
+		}
+	}
 	r.since = time.Now() // the guard window starts after the stock baseline (stock-voltage settling there is discarded)
 	if r.snap == "" {    // bosminer may save the fresh tune a little after stage 4
 		r.snap, _ = profileSnapshot(t0, len(lv.Boards))
@@ -2493,7 +2532,7 @@ func searchLevel(lv wizLevel, in wizInputs, curves []wizCurve, upd func(func(*wi
 	floor := wizSnap().Floor
 	vp, stepV := refVolt(W), gallopStep1 // predicted best voltage: the reference miner...
 	if pv, ok := predictV(wizSnap().Levels, r.baseTH/float64(max(1, len(lv.Boards)))); ok {
-		vp, stepV = pv, gallopStepNext // ...or this miner's finished levels at a similar clock (any board count)
+		vp, stepV = math.Min(pv, vs-0.1), gallopStepNext // ...or this miner's finished levels at a similar clock (any board count), never above stock
 	} else if prev != nil && prev.V > 0 { // ...or the last resolved level plus the reference miner's step between the two
 		vp, stepV = prev.V+(refVolt(W)-refVolt(prev.W)), gallopStepNext
 	}

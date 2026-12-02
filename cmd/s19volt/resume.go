@@ -35,9 +35,11 @@ type wizMiner struct {
 	MinW     int    `json:"min_w,omitempty"`
 }
 
-// same: the identity fields match (MinW is information only).
+// same: firmware and trim drive match (Boards and MinW are information only). The board count is not compared: Braiins
+// lists only enabled boards, so fewer-board levels and a thermostat on one made the count move both ways and re-ran
+// the whole preparation twice (2026-12-01/02). A board that is really dead fails the hashing gate of every level.
 func (m wizMiner) same(o wizMiner) bool {
-	return m.Boards == o.Boards && m.Firmware == o.Firmware && m.Trim == o.Trim
+	return m.Firmware == o.Firmware && m.Trim == o.Trim
 }
 
 var bosVersionFile = "/etc/bos_version" // var: tests
@@ -55,6 +57,12 @@ func minerIdentity(minW int) wizMiner {
 		if json.Unmarshal(raw, &hb) == nil {
 			id.Boards = len(hb.Hashboards)
 		}
+	}
+	// installed boards, not enabled ones: Braiins' list leaves disabled boards out, cgminer's devs keeps them
+	// (Enabled "N"). A fewer-board level or a thermostat on one must not look like a changed miner (2026-12-02:
+	// "boards 2 -> 3" re-ran the preparation).
+	if d := readDevs(); d.ok && len(d.devs) > id.Boards {
+		id.Boards = len(d.devs)
 	}
 	return id
 }
