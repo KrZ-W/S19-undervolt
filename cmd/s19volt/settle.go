@@ -15,7 +15,12 @@ import (
 
 const (
 	settleWindow = 510 * time.Second // one stage-4 round (~8.5 min)
-	settleTolV   = 0.055             // two read-back steps (2 x 0.0245 V: seen at trim 0 while the fans move); < the smallest PSU step Braiins makes (~0.07 V)
+	// savedSettle: the window when Braiins loaded a saved tune for the target: it goes straight to the saved clocks and
+	// voltage and (seen on every live change, 2026-12-03) does not move its PSU voltage afterwards, so a full round
+	// at stock voltage (17-36 % more power for the same work) is only waiting. Normal operation only: the setup
+	// wizard always waits a whole round.
+	savedSettle = 2 * time.Minute
+	settleTolV  = 0.055 // two read-back steps (2 x 0.0245 V: seen at trim 0 while the fans move); < the smallest PSU step Braiins makes (~0.07 V)
 )
 
 var (
@@ -52,7 +57,7 @@ func takeSettleSample() (settleSample, bool) {
 // voltsSettled: the samples (oldest first) show a settled round for target w at time now: the latest is stage 4 at
 // w with trim 0, and the unbroken run of such samples reaching back at least settleWindow keeps every board within
 // settleTolV.
-func voltsSettled(samples []settleSample, w int, now time.Time) bool {
+func voltsSettled(samples []settleSample, w int, now time.Time, window time.Duration) bool {
 	if len(samples) == 0 {
 		return false
 	}
@@ -77,7 +82,7 @@ func voltsSettled(samples []settleSample, w int, now time.Time) bool {
 				return false
 			}
 		}
-		if now.Sub(s.at) >= settleWindow {
+		if now.Sub(s.at) >= window {
 			return true
 		}
 	}
@@ -119,8 +124,16 @@ func (sw *settleWatch) check(w int, since time.Time) bool {
 	if len(sw.samples) > 200 {
 		sw.samples = sw.samples[len(sw.samples)-200:]
 	}
-	if voltsSettled(sw.samples, w, s.at) {
-		note("Braiins settled at %d W: stage 4, board voltages within %.3f V for %.1f min at trim 0", w, settleTolV, settleWindow.Minutes())
+	window := settleWindow
+	stMu.Lock()
+	saved := tune.savedAt.After(since)
+	stMu.Unlock()
+	saved = saved && !setupRunning() // the setup wizard always waits a whole round: its measurements need it
+	if saved {
+		window = savedSettle
+	}
+	if voltsSettled(sw.samples, w, s.at, window) {
+		note("Braiins settled at %d W: stage 4, board voltages within %.3f V for %.1f min at trim 0%s", w, settleTolV, window.Minutes(), map[bool]string{true: " (saved tune)", false: ""}[saved])
 		lastSettle.Lock()
 		lastSettle.w, lastSettle.at = w, s.at
 		lastSettle.Unlock()

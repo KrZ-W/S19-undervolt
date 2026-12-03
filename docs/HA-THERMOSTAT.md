@@ -85,8 +85,23 @@ s19volt's phase goes back to `idle`, s19volt becomes reachable again, or s19volt
 - **Inside the band:** at most one change per 30 minutes. Wanted wall watts = the running level's wall draw
   + `gain` × error of the last 30 minutes − `trend_gain` × trend (°C per hour over the last hour), mapped to the level
   whose estimated wall draw is nearest.
-- **Learned need:** UA × (target − outside, at least 3 °C). UA learns from flat hours (in band, nothing changed for
-  an hour), drops 10 % on an overshoot pause and rises 10 % on entering warm-up.
+- **Settle:** for `settle_min` (60) minutes after a resume, a warm-up exit or a setpoint change the room's trend is
+  ignored (corrections use the error alone) and UA does not learn: the air rebounds toward the walls and furniture,
+  which are still at the old temperature, so the slope then says little about the heat balance.
+- **Stored heat:** a walls estimate (slow average of the room, `walls_tau_min` 120 min) lowers the learned need by
+  `mass_k` (300 W) per °C it is above target, and raises it when below: after a warm morning or a lowered setpoint
+  the resume starts lower, after a cold spell higher; the correction fades as the walls estimate follows the room.
+- **Hold band:** no level change while the room predicted for the next decision (30-minute average + trend × 0.5 h)
+  is within `hold_band` (0.1 °C) of target: steady on target, or off target but already coming back (stored heat
+  after a warm-up). A room drifting away is corrected before it leaves the band.
+- **Change pace in band:** a move of `small_step_w` (250 W) or more may happen 30 minutes after the last change; a
+  smaller one waits 60 minutes and only happens while the room's 30-minute average is `small_err` (0.15 °C) or more off
+  target on that side. Every change pauses the miner for 3-4 minutes, so the small back-and-forth moves are skipped,
+  while a real error still climbs or falls at the 30-minute pace.
+- **Learned need:** UA × (target − outside, at least 3 °C) − stored-heat correction (below). UA learns on every 10-minute tick in band
+  (running, not capped, no warm-up, no setpoint change): it moves `ua_alpha` (0.06, about a 3-hour average) toward
+  the wall watts the controller wants (running level + its error/trend correction) ÷ (target − outside). It also
+  drops 10 % on an overshoot pause and rises 10 % on entering warm-up.
 - **Off mode:** pause, 5 minutes of fans, then the plug off. With heat wanted and the plug off, the plug comes on and
   the level is requested once s19volt answers.
 - **Cap:** never above the highest level s19volt's chip-temperature cap allows.

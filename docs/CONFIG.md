@@ -18,6 +18,10 @@ the format with a fresh install's modes.
 | `fan` | installer: `live` with live fan control, else `shadow` | `off` \| `shadow` \| `live`: the fan rule |
 | `cap` | installer: `shadow` | `off` \| `shadow` \| `live`: the chip-temperature cap |
 | `fan_min` | 15 | lowest fan % for the fan rule (the wizard sets 15) |
+| `live_change` | false | level changes on the same boards set the new target while hashing, no pause (see OPERATION) |
+| `latch_every_h` | 6 | hours between latch checks on live changes (-1 = every change) |
+| `low_fan_w` | 0 (off) | levels at or below this many watts may run the fan down to `low_fan` instead of `fan_min` |
+| `low_fan` | 10 | the fan floor for those levels (never above `fan_min`) |
 | `fan_max` | 30 | highest fan % for the fan rule (the wizard sets its maximum fan) |
 | `cap_max` | 2200 | highest level the cap allows when chips are cool (W) |
 | `cap_hot_c` | 82 | the cap's line in °C (0 or missing = 82; `POST /api/core` accepts 70–90) |

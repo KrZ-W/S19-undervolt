@@ -76,6 +76,9 @@ func claimChange() bool {
 
 // preemptFlag: a wizard start / resume asked the running level change to give up (checked by every waitFor and at
 // changeTo's checkpoints; the change resumes the miner on its way out). errPreempted is that change's error.
+// savefileRe: Braiins loaded a saved stage-4 tune for the new target ("Found matching savefile for stage 4").
+var savefileRe = regexp.MustCompile(`Found matching savefile for stage 4`)
+
 var (
 	preemptFlag  atomic.Bool
 	errPreempted = errors.New("preempted by a setup run")
@@ -258,6 +261,7 @@ func classifyLine(line string) (lineKind, int) {
 // waits and the profile guard.
 type tuneTracker struct {
 	lastSet, lastRound, lastSettled, lastRetune time.Time
+	savedAt                                     time.Time // Braiins loaded a saved stage-4 tune (no fresh tune)
 	roundTarget, settledTarget                  int
 	setLine, retuneLine                         string
 	// the live tuner state for the monitor (any stage)
@@ -286,6 +290,12 @@ func (k *tuneTracker) feed(line string, ts time.Time) string {
 	} else if restartRe.MatchString(line) {
 		k.stage, k.stageName, k.stageAt, k.tuned, k.tunedAt, k.restartAt = 0, "", time.Time{}, nil, time.Time{}, ts
 		ev = "bosminer started"
+	}
+	if savefileRe.MatchString(line) {
+		k.savedAt = ts
+		if ev == "" {
+			ev = "Braiins: saved tune loaded"
+		}
 	}
 	kind, w := classifyLine(line)
 	switch kind {

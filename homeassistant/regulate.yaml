@@ -8,7 +8,7 @@ description: >-
   at target, resume at the learned need. Inside the band: at most one change per 30 min; wanted wall watts = running
   level's wall draw + ${gain} W x error of the 30-min average room - ${trend_gain} W x trend (°C/h, least squares over
   the last 60 min of 10-min readings), mapped to the level whose wall draw is nearest. Learned need = UA x (target -
-  outside, min 3 °C); UA learns from flat hours (0.7 UA + 0.3 x wall / gap), -10 % on an overshoot pause, +10 % on
+  outside, min 3 °C); UA learns every in-band tick (~3 h average of the wall watts the controller wants / gap), -10 % on an overshoot pause, +10 % on
   entering warm-up (neither on a setpoint change). Off mode -> pause, 5 min, plug off. Plug off and heat wanted ->
   plug on; the level is requested once s19volt answers. Installed by homeassistant/install.py.
 triggers:
@@ -99,7 +99,14 @@ actions:
       tout: "${outdoor_expr}"
       dt: "{{ [target - tout, 3] | max }}"
       ua: "{{ states('input_number.s19_thermostat_ua') | float(${ua_default}) }}"
-      need: "{{ ua * dt }}"
+      # settle: after a resume, a warm-up exit or a setpoint change the air rebounds toward the walls and furniture
+      # (still at the old temperature): the slope then says little about the heat balance. For ${settle_min} min the slope is
+      # ignored (corrections on the error alone) and UA does not learn.
+      settled: "{{ (as_timestamp(now()) - states('input_number.s19_thermostat_settle_from') | float(0)) >= ${settle_min} * 60 }}"
+      # walls: a slow average of the room (${walls_tau_min}-min time constant) standing in for the walls, slab and
+      # furniture. Warmer than target = stored heat: expect to need less for a while (and more after a cold spell).
+      walls: "{{ states('input_number.s19_thermostat_walls') | float(0) if states('input_number.s19_thermostat_walls') | float(0) > 0 else room }}"
+      need: "{{ [ua * dt - ${mass_k} * (walls - target), 0] | max }}"
       sp_changed: "{{ (states('input_number.s19_thermostat_applied_target') | float(0) - target) | abs >= 0.05 }}"
       warm_was: "{{ is_state('input_boolean.s19_thermostat_warmup', 'on') }}"
       warm: "{{ err >= 0.5 or (is_state('input_boolean.s19_thermostat_warmup', 'on') and err > 0.2) }}"
@@ -117,7 +124,8 @@ actions:
         {%- set n = hist | length -%}{%- if n >= 3 -%}{%- set xm = (n - 1) / 2 -%}{%- set ym = (hist | sum) / n -%}{%- set ns = namespace(sxy=0, sxx=0) -%}
         {%- for y in hist -%}{%- set ns.sxy = ns.sxy + (loop.index0 - xm) * (y - ym) -%}{%- set ns.sxx = ns.sxx + (loop.index0 - xm) ** 2 -%}{%- endfor -%}{{ 6 * ns.sxy / ns.sxx }}{%- else -%}0{%- endif -%}
       err_s: "{{ target - ((hist[-3:] | sum) / (hist[-3:] | length)) if hist | length >= 3 else err }}"
-      delta: "{{ ${gain} * err_s - ${trend_gain} * slope }}"
+      slope_eff: "{{ slope if settled else 0 }}"
+      delta: "{{ ${gain} * err_s - ${trend_gain} * slope_eff }}"
       q: "{{ need if (not running or cur_wall <= 0 or (warm_was and not warm)) else cur_wall + delta }}"
       w_room: >-
         {%- if allowed | length == 0 -%}0{%- elif warm -%}{{ (allowed | last).level }}{%- else -%}
@@ -127,9 +135,18 @@ actions:
         {%- if not capped -%}{{ w_room | int }}{%- else -%}
         {{ ((allowed | selectattr('level', '<=', cap_level | int) | map(attribute='level') | list) or [(allowed | first).level]) | last }}{%- endif -%}
       since_change: "{{ (now() - (state_attr('script.s19_set_level', 'last_triggered') or (now() - timedelta(hours=1)))).total_seconds() }}"
+      w_wall: "{{ (levels | selectattr('level', 'eq', w | int) | map(attribute='wall') | list + [0]) | first }}"
+      # small move (< ${small_step_w} W): only after 60 min, and only while the room really is off on that side
+      small_ok: >-
+        {{ since_change | float >= 3540 and ((w_wall > cur_wall and err_s >= ${small_err}) or (w_wall < cur_wall and err_s <= -${small_err})) }}
+      # hold band: where the room will be at the next decision (30-min average + trend x 0.5 h). Inside +-${hold_band} °C
+      # of target -> keep the level (no change, big or small): steady on target, or off target but already coming back
+      pred_err: "{{ err_s - 0.5 * slope_eff }}"
+      hold: "{{ pred_err | abs <= ${hold_band} }}"
+      move_ok: "{{ (w_wall - cur_wall) | abs >= ${small_step_w} or small_ok }}"
       summary: >-
-        {{ 'room ' ~ room ~ '°C / target ' ~ target ~ '°C (' ~ (slope | round(2)) ~ ' °C/h), outside ' ~ tout ~ '°C, need ~' ~ (need | int) ~ ' W'
-        ~ (' WARM-UP' if warm else '') ~ (' (chip-temp cap ' ~ cap_level ~ ' W)' if capped else '') }}
+        {{ 'room ' ~ room ~ '°C / target ' ~ target ~ '°C (' ~ (slope | round(2)) ~ ' °C/h), outside ' ~ tout ~ '°C, need ~' ~ (need | int) ~ ' W (walls ~' ~ (walls | round(1)) ~ '°C)'
+        ~ ', in 30 min ~' ~ ((target - pred_err) | round(2)) ~ '°C' ~ (' (hold)' if hold else '') ~ ('' if settled else ' (settling)') ~ (' WARM-UP' if warm else '') ~ (' (chip-temp cap ' ~ cap_level ~ ' W)' if capped else '') }}
   - if:
       - condition: trigger
         id: tick
@@ -139,6 +156,11 @@ actions:
           entity_id: input_text.s19_thermostat_hist
         data:
           value: "{{ hist | map('round', 1) | list | to_json }}"
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.s19_thermostat_walls
+        data:
+          value: "{{ (walls + (room - walls) * 10 / ${walls_tau_min}) | round(2) }}"
   - if:
       - condition: template
         value_template: "{{ warm != is_state('input_boolean.s19_thermostat_warmup', 'on') }}"
@@ -155,18 +177,22 @@ actions:
               entity_id: input_number.s19_thermostat_ua
             data:
               value: "{{ [[ua * 1.1, 250] | min, 15] | max | round(1) }}"
-  # UA learns from a flat hour: in band, running, not capped, room unchanged 60 min, no change for 60 min
+  # UA learns continuously: every 10-min tick in band (running, not capped, not warming up, no setpoint change),
+  # the controller's own estimate of the wall watts that hold the target (running level + the error/trend correction)
+  # divided by the inside-outside gap, averaged with a ~3 h time constant. The old rule needed a flat hour with no
+  # level change, which almost never happened with 30-min steps, while each overshoot pause cut UA by 10 %: it
+  # ratcheted down to 27 W/°C when the house needed ~75 (2026-12-03).
   - if:
       - condition: trigger
         id: tick
       - condition: template
-        value_template: "{{ running and cur_wall > 0 and not capped and not warm and err | abs <= 0.5 and hist | length == 7 and (hist[-1] - hist[0]) | abs < 0.05 and since_change | float >= 3540 }}"
+        value_template: "{{ running and cur_wall > 0 and not capped and not warm and not warm_was and not sp_changed and settled and err | abs <= 0.5 and hist | length >= 3 and tout | float(-99) > -60 }}"
     then:
       - action: input_number.set_value
         target:
           entity_id: input_number.s19_thermostat_ua
         data:
-          value: "{{ [[0.7 * ua + 0.3 * cur_wall / dt, 250] | min, 15] | max | round(1) }}"
+          value: "{{ [[ua + ${ua_alpha} * ((cur_wall + delta + ${mass_k} * (walls - target)) / dt - ua), 250] | min, 15] | max | round(1) }}"
   - choose:
       # overshoot: pause
       - conditions:
@@ -203,6 +229,11 @@ actions:
           - condition: template
             value_template: "{{ not running and room <= target and plug == 'on' and up and w | int > 0 }}"
         sequence:
+          - action: input_number.set_value
+            target:
+              entity_id: input_number.s19_thermostat_settle_from
+            data:
+              value: "{{ as_timestamp(now()) | int }}"
           - action: script.s19_set_level
             data:
               watts: "{{ w }}"
@@ -211,14 +242,24 @@ actions:
             data:
               title: S19 thermostat
               message: "{{ summary }} → mining at {{ w }} W"
-      # in band: change level (warm-up / its exit / setpoint change at once, otherwise 29 min apart)
+      # in band: change level (warm-up / its exit / setpoint change at once; otherwise a big move 29 min apart, a small
+      # one 59 min apart and only while the room is ${small_err} °C off on that side: fewer pauses, same climb speed)
       - conditions:
           - condition: template
-            value_template: "{{ running and w | int > 0 and w | int != cur and (warm or (warm_was and not warm) or sp_changed or since_change | float >= 1740) }}"
+            value_template: "{{ running and w | int > 0 and w | int != cur and (warm or (warm_was and not warm) or sp_changed or (since_change | float >= 1740 and move_ok and not hold)) }}"
         sequence:
           - action: script.s19_set_level
             data:
               watts: "{{ w }}"
+  - if:
+      - condition: template
+        value_template: "{{ sp_changed or (warm_was and not warm) }}"
+    then:
+      - action: input_number.set_value
+        target:
+          entity_id: input_number.s19_thermostat_settle_from
+        data:
+          value: "{{ as_timestamp(now()) | int }}"
   - action: input_number.set_value
     target:
       entity_id: input_number.s19_thermostat_applied_target

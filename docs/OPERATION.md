@@ -65,13 +65,32 @@ One change at a time, the newest request wins:
 3. switch boards if the level uses other boards (bosminer restarts, ~1 min), then read back and verify the enabled
    boards;
 4. set the power target (retried up to 3 min until Braiins accepts it);
-5. cool: wait until the hottest chip is at or below 55 °C (at most 3 min);
+5. cool: wait until the hottest chip is at or below 44 °C (at most 8 min) - just under Braiins' 45 °C start-up
+   cooldown line, so Braiins does not run the fans at full speed on resume;
 6. fans: never below the current fan, the level's fan or the power-matched fan;
-7. resume, then wait until Braiins has settled in stage 4 at the new target (at most 30 min);
+7. resume, then wait until Braiins has settled in stage 4 at the new target (at most 30 min): every board's voltage
+   steady for one stage-4 round (8.5 min) after a fresh tune, or for 2 minutes when Braiins loaded a saved tune for
+   the target in normal operation (the setup wizard always waits the whole round; with a saved tune Braiins goes
+   straight to the saved clocks and does not move its PSU voltage; the wait runs at stock
+   voltage, 17-36 % more power for the same work, so it is kept short);
 8. hashing gate: every board above 2.4 TH/s per 1000 W of target within 5 min, else the level stays at stock voltage
    and an alert is sent;
 9. trim glide to the level's drive (stopped, back to stock, if a board falls below 60 % of the gate on the way);
 10. the level's fan from the setup run.
+
+**Live changes** (`live_change: true` in `core.json`, testing since December 2026): when the new level uses the same
+boards and the miner is hashing, the trim glides to 0, the new power target is set while hashing (Braiins loads its
+saved tune and ramps the clocks live), then the same settle -> hashing gate -> trim ramp as after a resume. No pause,
+no cooldown: the heat never stops. A change of board set, and the setup wizard, always use the pause sequence.
+
+**Latch check** (live changes only): a chip can only latch while undervolted, and a live change does not reset the
+boards. So after a live change away from a trimmed level, once Braiins has settled at stock voltage, the core measures
+each chip's work for 5 minutes. Chips that are weak (work per MHz below 60 % of their board's median) and not known to
+be weak at stock on this level count as latched: one soft reset (pause -> cool to 44 °C -> resume -> settle), then a
+second measurement. Chips still weak after the reset are weak at stock, not latched: they are remembered for the level
+(`stock_weak` in `core.json`) and never trigger a reset again. After a stock-voltage level (1900 W and up, or any
+change from stock) nothing can have latched, so there is no check. The check costs 5 minutes at stock voltage, so it runs at most every
+`latch_every_h` hours (default 6; -1 = on every such change); the first such change after a restart always checks.
 
 A level whose voltage is below `watts ÷ max_amps` runs at stock voltage.
 
@@ -99,6 +118,10 @@ manual ([INSTALL.md, Live fan control](INSTALL.md#live-fan-control)). Every minu
 - the real fan is read back every minute and set again if it drifted more than 2 %.
 
 The thresholds (74 / 73 / 70 °C) are fixed in the code. The wizard's chip-temperature input does not change them.
+Low levels can run quieter: with `low_fan_w` set (for example 700), levels at or below it use `low_fan` (10 %) as
+the floor instead of `fan_min`. On the test miner, 300-700 W at 10 % ran 1.5-1.8 °C warmer with no chip dropping or
+latching; at 800-1000 W chips started to drop, so those keep 15 %.
+
 `fan_min` / `fan_max` come from `core.json` (the wizard sets them to 15 % and its maximum fan). During a soft reset
 or any bosminer restart, `s19volt` holds the fans at their speed while bosminer is down.
 

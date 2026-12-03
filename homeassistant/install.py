@@ -60,6 +60,13 @@ DEFAULTS = {
     "gain": 1130,                          # W per °C of error (fit your room: about half the W per °C/h the room gains)
     "trend_gain": 565,                     # W per °C/h of trend
     "ua_default": 72,                      # starting learned need, W per °C of inside-outside gap
+    "ua_alpha": 0.06,                      # UA learning rate per 10-min tick (~3 h time constant)
+    "small_step_w": 250,                   # in band, a level change smaller than this waits 60 min instead of 30
+    "small_err": 0.15,                     # ... and needs the room's 30-min average this far off target on that side
+    "settle_min": 60,                      # after a resume, warm-up exit or setpoint change: slope ignored, no UA learning
+    "walls_tau_min": 120,                  # time constant of the walls/furniture estimate (slow average of the room)
+    "mass_k": 300,                         # W less need per °C the walls estimate is above target (more when below)
+    "hold_band": 0.1,                      # no level change while the room predicted at the next decision is this close to target
 }
 
 
@@ -95,6 +102,10 @@ def helpers(s):
                                                    "max": 3000, "step": 10, "initial": 3000, "mode": "box", "unit_of_measurement": "W"}),
         ("input_number.s19_thermostat_applied_target", {"type": "input_number/create", "name": "s19_thermostat_applied_target",
                                                         "min": 0, "max": 40, "step": 0.1, "mode": "box"}),
+        ("input_number.s19_thermostat_settle_from", {"type": "input_number/create", "name": "s19_thermostat_settle_from",
+                                                     "min": 0, "max": 4000000000, "step": 1, "initial": 0, "mode": "box"}),
+        ("input_number.s19_thermostat_walls", {"type": "input_number/create", "name": "s19_thermostat_walls",
+                                               "min": 0, "max": 40, "step": 0.01, "initial": 0, "mode": "box", "unit_of_measurement": "°C"}),
         ("input_text.s19_thermostat_hist", {"type": "input_text/create", "name": "s19_thermostat_hist", "max": 255}),
         ("input_boolean.s19_thermostat_warmup", {"type": "input_boolean/create", "name": "s19_thermostat_warmup"}),
         ("input_boolean.s19_test_mode", {"type": "input_boolean/create", "name": "s19_test_mode"}),

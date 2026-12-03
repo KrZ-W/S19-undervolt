@@ -29,13 +29,13 @@ func TestVoltsSettled(t *testing.T) {
 	}
 	n := int(settleWindow/(15*time.Second)) + 2
 	s := samplesAt(t0, n, 15*time.Second, steady)
-	if !voltsSettled(s, 865, s[len(s)-1].at) {
+	if !voltsSettled(s, 865, s[len(s)-1].at, settleWindow) {
 		t.Error("steady stage-4 round at trim 0: want settled")
 	}
-	if voltsSettled(s[:len(s)-10], 865, s[len(s)-11].at) {
+	if voltsSettled(s[:len(s)-10], 865, s[len(s)-11].at, settleWindow) {
 		t.Error("shorter than a round: want not settled")
 	}
-	if voltsSettled(s, 610, s[len(s)-1].at) {
+	if voltsSettled(s, 610, s[len(s)-1].at, settleWindow) {
 		t.Error("other target: want not settled")
 	}
 	moved := samplesAt(t0, n, 15*time.Second, func(i int) settleSample {
@@ -45,15 +45,15 @@ func TestVoltsSettled(t *testing.T) {
 		}
 		return x
 	})
-	if voltsSettled(moved, 865, moved[len(moved)-1].at) {
+	if voltsSettled(moved, 865, moved[len(moved)-1].at, settleWindow) {
 		t.Error("PSU step inside the window: want not settled")
 	}
 	trimmed := samplesAt(t0, n, 15*time.Second, func(i int) settleSample { x := steady(i); x.trim = 58; return x })
-	if voltsSettled(trimmed, 865, trimmed[len(trimmed)-1].at) {
+	if voltsSettled(trimmed, 865, trimmed[len(trimmed)-1].at, settleWindow) {
 		t.Error("trim on: want not settled (read-back not usable)")
 	}
 	stage3 := samplesAt(t0, n, 15*time.Second, func(i int) settleSample { x := steady(i); x.stage = 3; return x })
-	if voltsSettled(stage3, 865, stage3[len(stage3)-1].at) {
+	if voltsSettled(stage3, 865, stage3[len(stage3)-1].at, settleWindow) {
 		t.Error("stage 3: want not settled")
 	}
 }
@@ -74,5 +74,25 @@ func TestLastSettleShared(t *testing.T) {
 	}
 	if c.check(1440, now.Add(time.Minute)) {
 		t.Fatal("a settle before since must not count")
+	}
+}
+
+func TestSavedTuneSettlesInTwoMinutes(t *testing.T) {
+	t0 := time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)
+	var s []settleSample
+	for i := 0; i <= 9; i++ { // 2.25 min of steady samples
+		s = append(s, settleSample{at: t0.Add(time.Duration(i) * 15 * time.Second), stage: 4, target: 1440, volts: map[string]float64{"1": 11.8, "2": 11.81, "3": 11.79}})
+	}
+	if voltsSettled(s, 1440, s[len(s)-1].at, settleWindow) {
+		t.Fatal("2 min must not pass the full-round window")
+	}
+	if !voltsSettled(s, 1440, s[len(s)-1].at, savedSettle) {
+		t.Fatal("2 min steady after a saved tune must settle")
+	}
+}
+
+func TestSavefileLineSeen(t *testing.T) {
+	if !savefileRe.MatchString("2026-12-03T15:38:19.775267Z  INFO bosminer_plus_tuner::tune: Tune/all: Found matching savefile for stage 4 created on 2026-12-01 09:44:45") {
+		t.Fatal("savefile line not matched")
 	}
 }

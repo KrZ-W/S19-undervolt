@@ -55,6 +55,34 @@ type levelEntry struct {
 // Raised from 80 to 82.
 const defaultCapHotC = 82.0
 
+// lowFanPct: the low-power fan floor (core.json low_fan, default 10, never above fan_min).
+func lowFanPct() int {
+	f := ccfg.LowFan
+	if f <= 0 {
+		f = 10
+	}
+	if f > ccfg.FanMin {
+		f = ccfg.FanMin
+	}
+	return f
+}
+
+// coreFanMin: the fan rule's floor at level w (the table level in watts, not Braiins' target: fewer-board levels
+// ask for a higher target): low_fan at or below low_fan_w, else fan_min.
+func coreFanMin(w int) int {
+	if ccfg.LowFanW > 0 && w > 0 && w <= ccfg.LowFanW {
+		return lowFanPct()
+	}
+	return ccfg.FanMin
+}
+
+// coolToC / coolWait: a level change holds the miner paused until the hottest chip is at coolToC (just under Braiins'
+// 45 °C start-up cooldown line, so Braiins does not run the fans at full speed on resume), at most coolWait.
+const (
+	coolToC  = 44.0
+	coolWait = 8 * time.Minute
+)
+
 // capHot: the cap's line in force (core.json cap_hot_c, else the default).
 func capHot() float64 {
 	if ccfg.CapHotC > 0 {
@@ -119,18 +147,32 @@ func refVolt(w float64) float64 {
 }
 
 type coreConfig struct {
-	Fan     string                `json:"fan"`   // off | shadow | live
-	Cap     string                `json:"cap"`   // off | shadow | live
-	Trim    string                `json:"trim"`  // off | shadow | live (trim loop)
-	Power   string                `json:"power"` // off | live (power changes from /api/level and the cap)
-	Mode    string                `json:"mode"`  // manual (the API / this page sets the level; never the voltage) | efficiency (lowest J/TH level) | max (highest level the cooling allows)
-	FanMin  int                   `json:"fan_min"`
-	FanMax  int                   `json:"fan_max"`
-	CapMax  int                   `json:"cap_max"`
-	CapHotC float64               `json:"cap_hot_c,omitempty"` // chip °C where the cap steps the level down (0 = 82)
-	Levels  map[string]levelEntry `json:"levels"`
-	TrimCap float64               `json:"trim_cap"`
-	MaxAmps float64               `json:"max_amps"` // never trim below watts / max_amps volts (APW12 ~250 A rating; default 200)
+	Fan     string  `json:"fan"`   // off | shadow | live
+	Cap     string  `json:"cap"`   // off | shadow | live
+	Trim    string  `json:"trim"`  // off | shadow | live (trim loop)
+	Power   string  `json:"power"` // off | live (power changes from /api/level and the cap)
+	Mode    string  `json:"mode"`  // manual (the API / this page sets the level; never the voltage) | efficiency (lowest J/TH level) | max (highest level the cooling allows)
+	FanMin  int     `json:"fan_min"`
+	FanMax  int     `json:"fan_max"`
+	CapMax  int     `json:"cap_max"`
+	CapHotC float64 `json:"cap_hot_c,omitempty"` // chip °C where the cap steps the level down (0 = 82)
+	// LowFanW / LowFan: levels at or below low_fan_w watts may run the fan down to low_fan % (default 10) instead
+	// of fan_min (0 = off). Tested 2026-12-02: 300-700 W at 10 % ran +1.5-1.8 °C, no chip dropped, none latched;
+	// 800-1000 W dropped chips at 10 %.
+	LowFanW int `json:"low_fan_w,omitempty"`
+	// LiveChange: a level change on the same boards sets the new power target while hashing (trim to 0 first,
+	// Braiins loads its saved tune and ramps live) instead of pause -> cool -> resume: no 3-4 min without heat.
+	// Board-set changes and the setup always pause. Test since 2026-12-03.
+	LiveChange bool `json:"live_change,omitempty"`
+	// StockWeak: per table level, chips weak at stock voltage (not latched: still weak after a soft reset), e.g.
+	// {"900": ["2/32", "2/33"]}. The latch check ignores them.
+	StockWeak map[string][]string `json:"stock_weak,omitempty"`
+	// LatchEveryH: hours between latch checks on live changes (0 = default 6, -1 = every change).
+	LatchEveryH int                   `json:"latch_every_h,omitempty"`
+	LowFan      int                   `json:"low_fan,omitempty"`
+	Levels      map[string]levelEntry `json:"levels"`
+	TrimCap     float64               `json:"trim_cap"`
+	MaxAmps     float64               `json:"max_amps"` // never trim below watts / max_amps volts (APW12 ~250 A rating; default 200)
 	// Requested: the last /api/level request, kept across s19volt restarts (a restart used to forget it, and the
 	// miner then ran at stock voltage with the trim off until someone asked again)
 	Requested int `json:"requested,omitempty"`
@@ -469,7 +511,7 @@ func changeLevel(w int) error {
 			return
 		}
 		cur, _ := fanPct().(int)
-		if f := preResumeFan(cur, e.Fan, matchFan(t, ccfg.FanMin, ccfg.FanMax)); f > cur {
+		if f := preResumeFan(cur, e.Fan, matchFan(t, coreFanMin(w), ccfg.FanMax)); f > cur {
 			out, err := fanSet(f)
 			note("%d W: fan %d -> %d %% before resume: %v %s", w, cur, f, err, out)
 			set = f
@@ -488,7 +530,7 @@ func changeLevel(w int) error {
 	}
 	coreMu.Lock()
 	effective = w
-	if set >= minFan {
+	if set > 0 {
 		fanStart = set // the fan rule starts from what is set now
 	} else if reached && e.Fan >= minFan {
 		fanStart = e.Fan // fan mode not live: the rule's own (shadow) state starts from the base fan
@@ -532,8 +574,12 @@ func changeTo(w int, e levelEntry, beforeResume func()) (reached bool, err error
 	coreMu.Lock()
 	targetV = 0
 	coreMu.Unlock()
+	wasTrimmed := drv != nil && trimNow() > 0.5
 	if drv != nil {
 		glideZero()
+	}
+	if liveChangeOK(e.B) {
+		return changeLive(w, e, changeStart, beforeResume, wasTrimmed)
 	}
 	setPhase("pause")
 	if _, err := bos("PUT", "/actions/pause", nil); err != nil {
@@ -595,7 +641,10 @@ func changeTo(w int, e levelEntry, beforeResume func()) (reached bool, err error
 		return false, fmt.Errorf("power target %d not accepted", w)
 	}
 	setPhase("cool")
-	waitFor(3*time.Minute, 10*time.Second, func() bool { r := read(); return r.ok && r.chip <= 55 })
+	// Braiins will not start hashing above its cooldown line (45 °C): on resume it runs the fans at full speed until
+	// the chips are there (~40 s at 5000 rpm on every level change, 2026-12-03). Cooling to just under it here, at the
+	// quiet fan, makes Braiins skip that burst.
+	waitFor(coolWait, 10*time.Second, func() bool { r := read(); return r.ok && r.chip > 0 && r.chip <= coolToC })
 	if preemptFlag.Load() {
 		return false, errPreempted
 	}
@@ -608,6 +657,46 @@ func changeTo(w int, e levelEntry, beforeResume func()) (reached bool, err error
 	}
 	resumed = true
 	waitFor(3*time.Minute, 5*time.Second, func() bool { stMu.Lock(); defer stMu.Unlock(); return !paused })
+	return settleAndTrim(w, e, changeStart, false)
+}
+
+// liveChangeOK: the change can be made live (live_change on, not during a setup run, the miner hashing on exactly
+// the level's boards).
+func liveChangeOK(boards string) bool {
+	if !ccfg.LiveChange || setupRunning() {
+		return false
+	}
+	stMu.Lock()
+	p := paused
+	stMu.Unlock()
+	r := read()
+	return !p && r.ok && r.mining && r.enabled == boards
+}
+
+// changeLive: the new power target while hashing (trim already at 0): Braiins loads its saved tune for the target and
+// ramps the clocks live; then the same settle -> hashing gate -> trim ramp as after a resume.
+func changeLive(w int, e levelEntry, changeStart time.Time, beforeTarget func(), wasTrimmed bool) (bool, error) {
+	if beforeTarget != nil { // fans up first when the new level needs more
+		beforeTarget()
+	}
+	setPhase("power target (live)")
+	doneWait := waitingOnBraiins(w, "the power target to be accepted")
+	ok := waitFor(3*time.Minute, 10*time.Second, func() bool {
+		_, err := bos("PUT", "/performance/power-target", map[string]int{"watt": w})
+		return err == nil && read().target == w
+	})
+	doneWait()
+	if !ok {
+		return false, fmt.Errorf("power target %d not accepted", w)
+	}
+	note("%d W: power target set live (no pause)", w)
+	return settleAndTrim(w, e, changeStart, wasTrimmed)
+}
+
+// settleAndTrim: after the new target is running (resumed, or set live): Braiins settled in stage 4, every board
+// hashing, then the trim ramp to the level's drive. Returns whether the level's voltage was reached.
+// checkLatch: a live change away from a trimmed level - check for latched chips at stock voltage before trimming.
+func settleAndTrim(w int, e levelEntry, changeStart time.Time, checkLatch bool) (bool, error) {
 	setPhase("settle")
 	// Braiins must have FINISHED its tune for this target before any trim: a stage-4 round logged after this change
 	// started, or (25.01) settled in stage 4 at this target (waitStage4). A fresh tune takes ~12 min, more at high
@@ -616,7 +705,7 @@ func changeTo(w int, e levelEntry, beforeResume func()) (reached bool, err error
 		if preemptFlag.Load() {
 			return false, errPreempted
 		}
-		if stopping() { // a setup run was stopped while Braiins tuned: leave now (the deferred resume runs)
+		if stopping() { // a setup run was stopped while Braiins tuned: leave now
 			return false, wizStopped{}
 		}
 		note("%d W: not settled in stage 4 within 30 min (continuing)", w)
@@ -627,6 +716,9 @@ func changeTo(w int, e levelEntry, beforeResume func()) (reached bool, err error
 		note("%d W: a board is below %.1f TH/s after 5 min - staying at stock voltage", w, gate)
 		go alert("boards_not_hashing", fmt.Sprintf("at %d W a board is below the expected rate - stock voltage", w))
 		return false, errNotHashing
+	}
+	if checkLatch {
+		latchCheck(w, w) // stock-weak lists are kept per Braiins target (one per level)
 	}
 	if e.V > 0 && e.V < minVolts(w) {
 		note("%d W: table voltage %.2f V is below the current limit (%.2f V at %.0f A) - staying at stock", w, e.V, minVolts(w), ccfg.MaxAmps)
@@ -985,7 +1077,7 @@ func init() { fanRulePct.Store(-1) }
 
 // fanNow: the rule's current fan, else def.
 func fanNow(def int) int {
-	if p := int(fanRulePct.Load()); p >= minFan {
+	if p := int(fanRulePct.Load()); p > 0 {
 		return p
 	}
 	return def
@@ -1006,7 +1098,13 @@ func fanOwner() (who string, lim fanLim, act, live bool) {
 		return "off", fanLim{}, false, false
 	}
 	l := fanTimesCore
-	l.min, l.max, l.capW = ccfg.FanMin, ccfg.FanMax, capW
+	coreMu.Lock()
+	lvl := effective
+	if requested > lvl { // changing up: the floor of the level being changed to (a raise from 500 to 800 W is not a low level)
+		lvl = requested
+	}
+	coreMu.Unlock()
+	l.min, l.max, l.capW = coreFanMin(lvl), ccfg.FanMax, capW
 	return "core", l, true, ccfg.Fan == "live"
 }
 
@@ -1026,7 +1124,7 @@ func fanLoop() {
 			continue
 		}
 		coreMu.Lock()
-		if fanStart >= minFan && r.mining { // a level change (or the wizard) set a fan: start from it (no
+		if fanStart > 0 && r.mining { // a level change (or the wizard) set a fan: start from it (no
 			fanSt.pct, fanSt.up, fanStart = fanStart, time.Now(), 0 // power-matched jump, no "was off" reset)
 			fanSt.off, fanSt.lastW = time.Time{}, 0
 		}
@@ -1168,6 +1266,22 @@ func handleCore(w http.ResponseWriter, r *http.Request) {
 				note("mode %s = %s", k, v)
 			}
 		}
+		if v, ok := req["latch_every_h"].(float64); ok && v >= -1 && v <= 168 {
+			ccfg.LatchEveryH = int(v)
+			note("latch check every %d h on live changes", ccfg.LatchEveryH)
+		}
+		if v, ok := req["live_change"].(bool); ok {
+			ccfg.LiveChange = v
+			note("live level changes: %v", v)
+		}
+		if v, ok := req["low_fan_w"].(float64); ok && v >= 0 && v <= 2200 {
+			ccfg.LowFanW = int(v)
+			note("low fan floor up to %d W", ccfg.LowFanW)
+		}
+		if v, ok := req["low_fan"].(float64); ok && v >= 5 && v <= 100 {
+			ccfg.LowFan = int(v)
+			note("low fan floor = %d %% (never above fan_min)", lowFanPct())
+		}
 		if v, ok := req["cap_hot_c"].(float64); ok && v >= 70 && v <= 90 {
 			ccfg.CapHotC = v
 			note("cap line = %.1f °C", v)
@@ -1179,7 +1293,7 @@ func handleCore(w http.ResponseWriter, r *http.Request) {
 	coreMu.Lock()
 	defer coreMu.Unlock()
 	jsonOut(w, map[string]interface{}{"mode": ccfg.Mode, "modes": map[string]string{"fan": ccfg.Fan, "cap": ccfg.Cap, "trim": ccfg.Trim, "power": ccfg.Power},
-		"requested": requested, "cap_w": capW, "cap_hot_c": capHot(), "effective": effective, "phase": phase,
+		"requested": requested, "cap_w": capW, "cap_hot_c": capHot(), "live_change": ccfg.LiveChange, "latch_every_h": ccfg.LatchEveryH, "low_fan_w": ccfg.LowFanW, "low_fan": lowFanPct(), "effective": effective, "phase": phase,
 		"phase_s": int(time.Since(phaseSince).Seconds()), "target_v": targetV, "fan_pct": fanSt.pct,
 		"levels": tableLevels(), "table": ccfg.Levels, "decisions": decisions})
 }

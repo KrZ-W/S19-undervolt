@@ -8,6 +8,8 @@
  "fan_max": 30,
  "cap_max": 2200,
  "cap_hot_c": 82,
+ "low_fan_w": 0,
+ "low_fan": 10,
  "trim_cap": 100,
  "max_amps": 200,
  "levels": {
