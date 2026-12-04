@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -23,8 +24,23 @@ func pauseMining() error {
 		glideZero()
 	}
 	setPhase("pause")
-	if _, err := bos("PUT", "/actions/pause", nil); err != nil {
-		return fmt.Errorf("pause: %w", err)
+	// right after a power-on bosminer's API is not up yet (gRPC "No such file or directory"): retry until it answers,
+	// and skip the call when bosminer already reports itself paused (it keeps a pause across its own restart)
+	var perr error
+	if !waitFor(3*time.Minute, 10*time.Second, func() bool {
+		stMu.Lock()
+		p := paused
+		stMu.Unlock()
+		if p {
+			return true
+		}
+		_, perr = bos("PUT", "/actions/pause", nil)
+		return perr == nil
+	}) {
+		if perr == nil {
+			perr = errors.New("bosminer did not answer within 3 min")
+		}
+		return fmt.Errorf("pause: %w", perr)
 	}
 	waitFor(60*time.Second, 3*time.Second, func() bool { stMu.Lock(); defer stMu.Unlock(); return paused })
 	coreMu.Lock()
